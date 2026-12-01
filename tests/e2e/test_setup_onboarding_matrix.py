@@ -243,23 +243,23 @@ MINTLESS_MATRIX = [
         # Invoice::create walks at payment time.
         Choices(onchain="xpub", lightning="both", mints=False, zero_conf=False),
         Expect(onchain_mode="xpub", network="mainnet", min_confs=1,
-               swaps_enabled=ON, strict=ON, has_mint=False,
+               swaps_enabled=OFF, strict=ON, has_mint=False,
                ln_chain=[("lnaddress", LN_ADDRESS), ("noffer", REFERENCE_NOFFER)],
                auto_melt_enabled=1, auto_melt_use_swap=OFF),
         id="both-destinations-oneconf",
     ),
     pytest.param(
-        # Zero-conf on, mainnet xpub, swaps on, no mint: swaps are enabled but
-        # there is no mint balance to sweep, so auto-cashout stays off.
+        # Zero-conf on, mainnet xpub, no mint: swaps stay off (no provider is
+        # registered) and there is no mint balance to sweep either.
         Choices(onchain="xpub", lightning="skip", mints=False),
         Expect(onchain_mode="xpub", network="mainnet", min_confs=0,
-               swaps_enabled=ON, strict=ON, has_mint=False,
+               swaps_enabled=OFF, strict=ON, has_mint=False,
                auto_melt_enabled=0, auto_melt_use_swap=OFF),
-        id="xpub-swaps-no-mint",
+        id="xpub-no-mint",
     ),
     pytest.param(
-        # A reused static address is a valid receive rail but cannot back
-        # swaps, so they stay off.
+        # A reused static address is a valid receive rail; swaps are off here
+        # as everywhere.
         Choices(onchain="static", lightning="skip", mints=False, zero_conf=False),
         Expect(onchain_mode="static", network="mainnet", min_confs=1,
                swaps_enabled=OFF, strict=ON, has_mint=False,
@@ -270,7 +270,7 @@ MINTLESS_MATRIX = [
         # Testnet-family key with an explicit sub-network, zero-conf on.
         Choices(onchain="tpub", lightning="address", mints=False),
         Expect(onchain_mode="xpub", network="regtest", min_confs=0,
-               swaps_enabled=ON, strict=ON, has_mint=False,
+               swaps_enabled=OFF, strict=ON, has_mint=False,
                ln_chain=[("lnaddress", LN_ADDRESS)],
                auto_melt_enabled=1, auto_melt_use_swap=OFF),
         id="regtest-xpub",
@@ -296,19 +296,19 @@ def test_choice_matrix_without_mints(
 
 MINTED_MATRIX = [
     pytest.param(
-        # THE case the mints screen promises: no Lightning destination, but a
-        # mint plus swaps plus an xpub, so the balance sweeps on-chain via a
-        # submarine swap. Deciding this on the Lightning screen (before the
-        # swaps and mints answers exist) would leave it off.
+        # The shape that USED to sweep on-chain via a submarine swap (no
+        # Lightning destination, but a mint plus an xpub). No swap provider is
+        # registered any more (Zeus and Boltz suspended service in August
+        # 2026), so the wizard leaves swaps off and there is nowhere to sweep
+        # to: auto-cashout stays off and the mode column is Lightning.
         Choices(onchain="xpub", lightning="skip", mints=True),
         Expect(onchain_mode="xpub", network="mainnet", min_confs=0,
-               swaps_enabled=ON, strict=INHERIT, has_mint=True,
-               auto_melt_enabled=1, auto_melt_use_swap=ON),
-        id="mint-swaps-xpub-sweeps-onchain",
+               swaps_enabled=OFF, strict=INHERIT, has_mint=True,
+               auto_melt_enabled=0, auto_melt_use_swap=OFF),
+        id="mint-xpub-no-swap-provider-no-sweep",
     ),
     pytest.param(
-        # A mint with a static address: swaps are impossible (a swap claim
-        # needs a fresh address), so again nothing to sweep to.
+        # A mint with a static address and no Lightning: nothing to sweep to.
         Choices(onchain="static", lightning="skip", mints=True),
         Expect(onchain_mode="static", network="mainnet", min_confs=0,
                swaps_enabled=OFF, strict=INHERIT, has_mint=True,
@@ -316,13 +316,13 @@ MINTED_MATRIX = [
         id="mint-static-address-cannot-sweep",
     ),
     pytest.param(
-        # Lightning beats swaps when both are available — cheapest rail wins.
+        # A Lightning destination enables the Lightning sweep.
         Choices(onchain="xpub", lightning="address", mints=True),
         Expect(onchain_mode="xpub", network="mainnet", min_confs=0,
-               swaps_enabled=ON, strict=INHERIT, has_mint=True,
+               swaps_enabled=OFF, strict=INHERIT, has_mint=True,
                ln_chain=[("lnaddress", LN_ADDRESS)],
                auto_melt_enabled=1, auto_melt_use_swap=OFF),
-        id="lightning-beats-swap-sweep",
+        id="lightning-sweep",
     ),
     pytest.param(
         # A mint with no on-chain rail at all and no Lightning: the store can
@@ -511,16 +511,17 @@ def test_wizard_updates_screen_persists_the_choice(payserver: PayserverHandle) -
     )
 
 
-def test_first_run_xpub_default_sets_only_the_store_swaps_flag(payserver: PayserverHandle) -> None:
-    """Swaps are store-only now: saying yes on a first run writes the store
-    flag and must NOT create a site-wide swaps_enabled config row — that key
-    no longer exists as a setting, and a row here would just be a stale-looking
-    artifact (it is ignored by resolution either way)."""
+def test_first_run_xpub_writes_only_the_store_swaps_flag(payserver: PayserverHandle) -> None:
+    """Swaps are store-only now: a first run writes the store flag (OFF —
+    no swap provider is registered, even for an xpub store) and must NOT
+    create a site-wide swaps_enabled config row — that key no longer exists as
+    a setting, and a row here would just be a stale-looking artifact (it is
+    ignored by resolution either way)."""
     walk(payserver, Choices(onchain="xpub", lightning="skip", mints=False))
     assert _config(payserver, "swaps_enabled") is None, (
         "the wizard must not write a site-wide swaps_enabled config row"
     )
-    assert _store(payserver)["swaps_enabled"] == ON
+    assert _store(payserver)["swaps_enabled"] == OFF, "written explicitly, not left on the legacy -1"
 
 
 def test_first_run_without_an_xpub_leaves_swaps_off_and_writes_no_config_row(
@@ -642,11 +643,11 @@ def test_add_store_applies_the_same_rail_resolution(
         conn.close()
 
     assert added is not None, "add_store must create a second store"
-    assert added["swaps_enabled"] == ON, "add_store applies the xpub swaps default too"
+    assert added["swaps_enabled"] == OFF, "add_store writes swaps off too (no provider is registered)"
     assert added["strict_no_mint_fallback"] == INHERIT
     assert added["onchain_min_confs"] == 0
-    assert added["auto_melt_enabled"] == 1
-    assert added["auto_melt_use_swap"] == ON, "mint + swaps + xpub must sweep on-chain here too"
+    assert added["auto_melt_enabled"] == 0, "no Lightning destination and no swap sweep: nothing to sweep to"
+    assert added["auto_melt_use_swap"] == OFF, "the mode column is always written as Lightning"
     assert len(added["seed_phrase"].split()) == 12
     # Swaps are store-only: no wizard run — first-run or add_store — may write
     # a site-wide swaps_enabled config row.

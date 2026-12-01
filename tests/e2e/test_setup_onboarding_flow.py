@@ -73,9 +73,9 @@ def test_full_flow_persists_every_answer(
     ) in body, "the zero-conf screen must link the gaming risk to the help article"
     assert "could try to game it</a>" in body
 
-    # Swaps have no screen of their own any more: zeroconf goes straight to
-    # the mints screen and swaps are switched on because the store has an
-    # xpub (see the row assertions below).
+    # Swaps have no screen: zeroconf goes straight to the mints screen, and
+    # the wizard writes the store's swaps flag OFF (no swap provider is
+    # registered — see the row assertions below).
     body = w.post(step="zeroconf", zero_conf="1")
     assert _heading(body) == "Cashu mints"
 
@@ -111,7 +111,7 @@ def test_full_flow_persists_every_answer(
     assert row["onchain_network"] == "mainnet"
     assert row["onchain_address_type"] == "P2WPKH"
     assert row["onchain_min_confs"] == 0
-    assert row["swaps_enabled"] == 1, "an xpub store gets submarine swaps on by default"
+    assert row["swaps_enabled"] == 0, "swaps stay off even for an xpub store: no provider is registered"
     assert row["strict_no_mint_fallback"] == 1, "declining mints pins strict mode"
     assert row["auto_melt_enabled"] == 1, "a Lightning destination enables threshold cashout"
     assert row["auto_melt_use_swap"] == 0, "and it sweeps over Lightning, not via a swap"
@@ -185,10 +185,10 @@ def test_strike_only_store_is_asked_the_zeroconf_question(
     assert not row["onchain_xpub"] and not row["onchain_static_address"]
 
 
-def test_swaps_default_on_only_with_an_xpub(payserver: PayserverHandle) -> None:
-    """Submarine swaps have no screen: they are switched on at the end of the
-    rail screens when the store has an xpub (a fresh address per swap), and
-    stay off for a single static address."""
+def test_swaps_are_settled_off_at_the_end_of_the_rail_screens(payserver: PayserverHandle) -> None:
+    """Submarine swaps have no screen: the flag is written at the end of the
+    rail screens — always OFF, since no swap provider is registered — and is
+    left on the legacy -1 default until then."""
     w = Wizard(payserver)
     w.through_store("Static Store")
     body = w.post(
@@ -212,7 +212,7 @@ def test_swaps_default_on_only_with_an_xpub(payserver: PayserverHandle) -> None:
 
     body = w.post(step="mints", mints_enabled="0")
     assert _heading(body) == "(Optional) Enable Rewards"
-    assert _stores(payserver)[0]["swaps_enabled"] == 0, "a static address cannot back swaps, so they stay off"
+    assert _stores(payserver)[0]["swaps_enabled"] == 0, "the last rail screen writes swaps off explicitly"
 
 
 def test_testnet_family_xpub_takes_the_declared_subnetwork(payserver: PayserverHandle) -> None:

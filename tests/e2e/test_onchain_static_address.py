@@ -588,8 +588,8 @@ def test_static_mode_disables_swap_claim_allocation(
     test exercises the negative path indirectly: the store is in static
     mode, so even though on-chain is configured, a swap-rail invoice
     cannot grab a claim address. We rely on the existence of the static
-    mode itself; the deeper swap-rail e2e lives in
-    test_submarine_swap_via_electrum.py."""
+    mode itself; the swap rail's own settlement path is covered by the
+    mock-provider tests in tests/swap/."""
     _wire_static(shared_configured, onchain)
     # Sanity: store does NOT have an xpub anymore, so allocateClaimAddress
     # returns null. We don't have a direct PHP entry point here, but we

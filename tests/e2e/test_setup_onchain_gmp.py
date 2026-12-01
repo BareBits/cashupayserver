@@ -169,9 +169,9 @@ def test_xpub_save_without_gmp_shows_actionable_error(
 
 
 def test_swaps_stay_off_without_gmp(gmpless_payserver: PayserverHandle) -> None:
-    """GMP-less host: swaps have no screen and the default leaves them off —
-    the host could not sign a swap claim even if the store had an xpub (and
-    it can't save one here anyway)."""
+    """GMP-less host: swaps have no screen and are written off at the end of
+    the rail screens like everywhere else (no swap provider is registered;
+    this host could not sign a swap claim anyway)."""
     w = SetupWizard(gmpless_payserver.url)
     w.through_store("Swaps GMP-less Store")
     w.post(step="onchain", onchain_action="skip")

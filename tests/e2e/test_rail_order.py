@@ -48,6 +48,10 @@ from fixtures.browser import expand_settings_cards
 LNURL_ADDRESS = "merchant@example.test"
 STATIC_ADDR = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"
 DEFAULT_LN_ORDER = ["strike", "lnaddress", "nwc", "noffer", "swap", "cashu"]
+# What the admin widget shows: the 'swap' slot is hidden while no swap
+# provider is registered (the stock install since Zeus and Boltz suspended
+# service in August 2026). The server still stores and validates all six.
+VISIBLE_LN_ORDER = ["strike", "lnaddress", "nwc", "noffer", "cashu"]
 
 
 @pytest.fixture(scope="module")
@@ -427,27 +431,29 @@ def test_lightning_priority_widget_reorders_and_persists(
     page, base = admin_page
     _goto_stores(page, base)
 
-    assert _widget_order(page, "ln-rail-order-list") == DEFAULT_LN_ORDER
+    assert _widget_order(page, "ln-rail-order-list") == VISIBLE_LN_ORDER
+    # No swap provider is registered: the widget hides the slot entirely
+    # (no row, no arrows, no "swaps not enabled" hint).
+    assert page.locator("#ln-rail-order-list [data-rail='swap']").count() == 0
+    assert page.locator("#ln-rail-order-up-swap").count() == 0
 
     # Top row's up-arrow is disabled; bottom row's down-arrow is disabled.
     assert page.get_attribute("#ln-rail-order-up-strike", "disabled") is not None
     assert page.get_attribute("#ln-rail-order-down-cashu", "disabled") is not None
 
-    # The Cashu mint row is active (this store has a mint); the swap row is
-    # greyed because swaps are off for the store — still reorderable.
+    # The Cashu mint row is active (this store has a mint).
     inactive = page.eval_on_selector_all(
         "#ln-rail-order-list [data-rail]",
         "els => Object.fromEntries(els.map(e => [e.dataset.rail, e.dataset.inactive === '1']))",
     )
     assert inactive["cashu"] is False, inactive
-    assert inactive["swap"] is True, inactive
-    assert "swaps not enabled" in page.inner_text("#ln-rail-order-list [data-rail='swap']")
-    assert page.get_attribute("#ln-rail-order-up-swap", "disabled") is None
+    assert "swap" not in inactive, inactive
 
-    # Move strike below lnaddress, then save the card.
+    # Move strike below lnaddress, then save the card. The stored order
+    # carries the hidden swap slot immediately before the Cashu mint.
     page.click("#ln-rail-order-down-strike")
     assert _widget_order(page, "ln-rail-order-list") == [
-        "lnaddress", "strike", "nwc", "noffer", "swap", "cashu",
+        "lnaddress", "strike", "nwc", "noffer", "cashu",
     ]
     page.click("#btn-save-lightning-payments")
     page.wait_for_timeout(1500)
@@ -457,19 +463,23 @@ def test_lightning_priority_widget_reorders_and_persists(
     assert "error" not in toast_class.split(), toast_class
     assert _store_col(cfg, "ln_rail_order") == "lnaddress,strike,nwc,noffer,swap,cashu"
 
-    # A reload renders the persisted order back into the widget.
+    # A reload renders the persisted order back into the widget (minus the
+    # hidden slot).
     _goto_stores(page, base)
     assert _widget_order(page, "ln-rail-order-list") == [
-        "lnaddress", "strike", "nwc", "noffer", "swap", "cashu",
+        "lnaddress", "strike", "nwc", "noffer", "cashu",
     ]
 
     # The mint row moves like any other: all the way to the top and saved.
-    for _ in range(5):
+    # The hidden swap slot travels with it (kept just ahead of the mint), so
+    # moving the mint around never flips strict no-mint-fallback behind the
+    # operator's back.
+    for _ in range(4):
         page.click("#ln-rail-order-up-cashu")
     assert _widget_order(page, "ln-rail-order-list")[0] == "cashu"
     page.click("#btn-save-lightning-payments")
     page.wait_for_timeout(1500)
-    assert _store_col(cfg, "ln_rail_order") == "cashu,lnaddress,strike,nwc,noffer,swap"
+    assert _store_col(cfg, "ln_rail_order") == "swap,cashu,lnaddress,strike,nwc,noffer"
 
 
 @pytest.mark.ui

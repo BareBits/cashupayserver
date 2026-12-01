@@ -30,7 +30,6 @@ BareBits can create invoices, receive payments, and be used as a point-of-sale s
 - **Product management** - Add commonly-used products to your store to make invoicing fast and clear
 - **Receipts** E-mail receipts to your customers (optional) and collect their e-mail addresses for your newsletter
 - **Private** - No telemetry, no analytics, no phone-home. [PRIVACY.md](PRIVACY.md) documents every external service the server can contact and exactly what each one sees.
-- **Submarine swaps** - If your lightning destination is offline or lacks sufficient inbound liquidity, you can still accept lightning payments via submarine swaps (Boltz and Zeus). Your customer's can pay in lightning but you receive the funds on-chain. Your customer pays the swap fee.
  - **Offline** payments powered by Cashu tokens (optional), melded to lightning when back online. You choose which mints to trust tokens from.
 - **Open source** - Read every line of code. Fork it, audit it yourself, and modify it to your liking. Dual-licensed MIT (pre-2026-05-30) and Modified MIT (post-2026-05-30). See [LICENSE.md](LICENSE.md) and [USE_POLICY.md](USE_POLICY.md).
 
@@ -112,24 +111,22 @@ BareBits is robust payment software that can direct payments to you via many met
   
 ### Full self-custody setup (suggested, no USD conversion):
 - Run an [Electrum](https://electrum.org/) wallet on your desktop computer and enable the [automatic liquidity management plugin](https://github.com/BareBits/electrum_liquidity). Keep $100 or so in the wallet to keep liquidity flowing smoothly. You can start with zero and build up gradually as payments arrive. See [How to get an LNURL, NWC connection, or CLINK Noffer](#how-to-get-an-lnurl-nwc-connection-or-clink-noffer). Find your xpub in the "wallet information" section.
-- Enable submarine swaps as a fallback in case your desktop is offline or doesn't have sufficient inbound liquidity.
-- Suggestion: leave "strict mode" disabled. If your electrum wallet is unavailable AND a payment would be uneconomical to do a submarine swap for, lightning payments will land in a cashu mint (custodial) and be automatically withdrawn to your Electrum wallet once you have sufficient inbound liquidity OR will be withdrawn on-chain once it's economically reasonable.
+- Suggestion: leave "strict mode" disabled and enable a cashu mint. If your electrum wallet is unavailable, lightning payments will land in the cashu mint (custodial) and be automatically withdrawn to your Electrum wallet once you have sufficient inbound liquidity. (Submarine swaps used to be the fallback here; they are currently unavailable — see [Submarine Swaps](#submarine-swaps-ln--on-chain--currently-unavailable).)
 - Need USD or other fiat currency? See [our suggestions](https://getbarebits.com/help/Understanding%20Bitcoin/fiat%20conversion%20options/) for exchanges.
 
 ### On-chain Absolutist
 Don't want to mess around with LNURLs or CLINK noffers? Just want everything to go to your cold on-chain wallet? No problem!
 - Get an xpub or bare address from your wallet, add it to your BareBits store configuration
-- Want your customers to be able to pay with lightning? Enable submarine swaps: your customers pay in lightning, you get funds on-chain
-- Suggested: allow fallback to mint (strict mode disabled, the default) so smaller lightning payments are workable. Submarine swap providers won't let you make swaps < around $25. Funds will be temporarily stored in the cashu mint, then forwarded to you on-chain when fees permit.
+- Want your customers to be able to pay with lightning too? Enable a cashu mint: your customers pay in lightning, the funds are held by the mint (custodial) until you withdraw them. Submarine swaps — lightning in, on-chain out, no mint — are currently unavailable because no provider is operating; see [Submarine Swaps](#submarine-swaps-ln--on-chain--currently-unavailable).
 
 ## Payment Flow
 
 Generally speaking, BareBits tries to offer both on-chain and lightning as payment options to all customers. On-chain payments are always enabled, lightning payments are enabled depending on configuration. Here's what that decision tree looks like:
 - Is the customer paying on-chain? Send directly to merchant xpub wallet, chain address, or Strike account
 - Does the merchant have a working LNURL, NWC connection, or CLINK Noffer? Present a lightning invoice using those methods.
-- If submarine swaps are NOT enabled and a cashu mint is NOT enabled, do not present a lightning invoice.
-- If submarine swaps ARE enabled AND the invoice amount falls within the swap provider's min/max limits, present a lightning invoice that settles directly to the merchant's on-chain wallet. When several providers are configured, the preferred (first reachable) provider is used unless another is cheaper by more than the auto-select threshold (`swaps_auto_select_threshold_pct`, default 10%).
-- If submarine swaps are NOT enabled, or no provider can serve the amount, display a lightning invoice that sends payment to the cashu mint — unless strict mode is on, in which case no lightning invoice is presented. Funds are later automatically emptied from the mint to the merchant's lightning or on-chain wallet. Empty to on-chain wallet only occurs by auto-cashout once it's worth it (auto-cashout caps the swap fee at 1% of the amount by default).
+- If a cashu mint is NOT enabled, do not present a lightning invoice.
+- Otherwise display a lightning invoice that sends payment to the cashu mint — unless strict mode is on, in which case no lightning invoice is presented. Funds are later automatically emptied from the mint to the merchant's lightning wallet once the threshold is reached.
+- The submarine-swap step of this walk (a lightning invoice that settles directly to the merchant's on-chain wallet) is skipped while no swap provider is operating; see [Submarine Swaps](#submarine-swaps-ln--on-chain--currently-unavailable).
 
 
 ## Fee Payments and Structure
@@ -141,43 +138,19 @@ The BareBits software charges a 1% fee for usage. If you are a web developer, yo
 
 This "payment redirection" method of paying fees ensures that BareBits developers never have access to your funds or your customer's private information.
 
-## Submarine Swaps (LN → on-chain, optional)
+## Submarine Swaps (LN → on-chain) — currently unavailable
 
-When enabled, BareBits can route a customer's Lightning payment through a
-third-party submarine-swap provider (Zeus or Boltz) and settle the proceeds
-**directly on-chain to the merchant's xpub** — without the cashu mint ever
-holding the funds. This is useful for merchants who DON'T have a lightning address, 
-DON'T want to trust a cashu mint, and DON'T want to manage their own liquidity. 
-This can also be used as a fallback option if your lightning address is offline or
-has no inbound liquidity.
-
-The customer's experience is unchanged: they pay the same single lightning
-on the checkout page.
-
-**Pros**
-
-- **Non-custodial.** Customer's funds never touch a mint, instead, funds go directly to your on-chain wallet
-- **Provider-agnostic.** Both Boltz and Zeus are automatically enabled, Zeus is preferred but Boltz is used if significantly cheaper than Zeus.
-- **Customer pays the fees.** Swap fees (provider percent + on-chain lockup  miner fee) are bundled into the LN invoice amount; the merchant receives the
-  target sat amount on-chain net of fees.
-
-**Cons**
-
-- **Per-invoice fees.** Boltz currently charges ~0.5% + the lockup miner fee.
-  Stats dashboard tracks both as a "Swap fees" line item. This means it's not advisable for smaller invoice amounts.
-- **Min/max amount limits.** Boltz mainnet currently enforces 10,000 sats min
-  and 5,000,000 sats max per swap; invoices outside this range can't use the
-  swap rail.
-- **Provider dependency.** The provider must be reachable at invoice creation
-  to bake an HTLC; the cron poller must run on a regular cadence to claim the
-  on-chain output before the timeout. If neither runs, the customer's LN
-  payment is refunded automatically (no loss), but the merchant receives
-  nothing.
-- **Optional mint fallback.** By default, if all configured providers are
-  unreachable or the amount is out-of-range, BareBits falls back to the
-  cashu mint (if enabled). You can enable "strict mode" in settings to disable the fallback
-  and reject the invoice instead — useful for operators who want to eliminate
-  the mint entirely from their payment flow.
+BareBits contains a submarine-swap rail: a customer's Lightning payment is
+routed through a third-party swap provider and settles **directly on-chain to
+the merchant's xpub**, without the cashu mint ever holding the funds. The rail
+has **no operating provider** at the moment. Both public services it
+integrated with suspended operations in August 2026 — Boltz indefinitely, after
+sustained automated attacks on its infrastructure, and Zeus Swaps, which ran on
+the same backend, with it — so no provider ships with BareBits and the rail
+cannot be switched on. The settings card, the per-store options and the
+settlement code remain in place so a provider can be added again; until then
+Lightning invoices use your other Lightning payment paths and, if enabled, the
+Cashu mint.
 
 
 ## FAQ
@@ -212,8 +185,8 @@ Most shared web hosts will have no problem meeting these requirements
 - PHP 8.0 or higher
 - Extensions: `curl`, `json`, `sqlite3`, `mbstring`, and `gmp` or `bcmath`
   (`gmp` is strongly recommended — it is ~100x faster for the payment
-  cryptography and is required for xpub-based on-chain wallets and submarine
-  swaps; Cashu, Lightning addresses, NWC, and noffers also run on `bcmath`)
+  cryptography and is required for xpub-based on-chain wallets; Cashu,
+  Lightning addresses, NWC, and noffers also run on `bcmath`)
 - Apache with mod_rewrite, nginx, or any PHP-capable web server
 
 For on-chain Bitcoin payment support, the release zip ships with the required

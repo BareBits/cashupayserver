@@ -5,7 +5,7 @@ that write different state:
 
   - declining Cashu mints pins the per-store strict-no-mint-fallback flag and
     leaves the store without a mint rail at all
-  - submarine swaps stay off without an xpub (they have no screen)
+  - submarine swaps stay off (they have no screen and no provider)
   - a CLINK noffer is accepted alongside a Lightning address and ordered after
     it, matching the chain Invoice::create walks
   - add_store mode runs the same screens against an already-configured install
@@ -88,7 +88,7 @@ def test_declining_mints_pins_strict_mode(
     page.wait_for_selector("h2:has-text('Enable cron')")
 
     row = _rows(payserver, "SELECT * FROM stores")[0]
-    assert row["swaps_enabled"] == 1, "an xpub switches submarine swaps on without a screen"
+    assert row["swaps_enabled"] == 0, "swaps stay off even with an xpub: no provider is registered"
     assert row["strict_no_mint_fallback"] == 1, "declining mints must pin strict mode on the store"
     assert not row["mint_url"], "no mint should have been configured"
     assert not row["seed_phrase"], "no mint means no mint wallet seed"
@@ -100,7 +100,7 @@ def test_swaps_stay_off_without_an_xpub(
     payserver: PayserverHandle, mint: MintHandle, page
 ) -> None:
     """Swaps have no screen: skipping on-chain goes straight from Lightning to
-    the mints screen, and the store ends up with swaps off."""
+    the mints screen, and the store ends up with swaps written off."""
     _walk_to_store(page, payserver)
     page.fill("#store_name", "No Xpub Store")
     page.click("button[type=submit]")
@@ -118,7 +118,7 @@ def test_swaps_stay_off_without_an_xpub(
     page.click("button[name='rewards_action'][value='skip']")
     page.wait_for_selector("h2:has-text('Popular wallet tabs')")
     row = _rows(payserver, "SELECT * FROM stores")[0]
-    assert row["swaps_enabled"] == 0, "no xpub, so swaps stay off"
+    assert row["swaps_enabled"] == 0, "swaps are written off at the end of the rail screens"
 
 
 def test_noffer_is_stored_after_the_lightning_address(

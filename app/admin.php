@@ -565,6 +565,12 @@ if (isset($_GET['api'])) {
                 // Provider preferences (per-store; null column = built-in default).
                 'providerOrder' => SwapsConfig::providerOrderForStore($storeId),
                 'knownProviders' => SwapProviderFactory::knownProviderNames(),
+                // False on a stock install: no public swap provider is
+                // registered since Zeus and Boltz suspended service (Aug 2026).
+                // Drives the card's notice, the disabled enable toggle, the
+                // hidden 'swap' slot in the Lightning order and the refused
+                // on-chain auto-cashout mode.
+                'providersAvailable' => SwapProviderFactory::hasProviders(),
                 'autoSelectCheapest' => SwapsConfig::autoSelectCheapestForStore($storeId),
                 'autoSelectThresholdPct' => SwapsConfig::autoSelectThresholdPctForStore($storeId),
                 'minimumTargetSats' => SwapsConfig::minimumTargetSatsForStore($storeId),
@@ -4285,6 +4291,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new Exception('Store ID required');
                 }
 
+                // On-chain auto-cashout sweeps the mint balance through a
+                // submarine swap. With no swap provider registered it could
+                // never run, so refuse the mode outright (stores that had it
+                // were moved to Lightning by Database::migrateSwapCashoutMode).
+                if ($modeOverride === SwapAutoMelt::FORCE_SWAP) {
+                    require_once __DIR__ . '/includes/swap/factory.php';
+                    if (!SwapProviderFactory::hasProviders()) {
+                        throw new Exception(
+                            'On-chain withdrawal is unavailable: no submarine swap providers are currently operating.'
+                        );
+                    }
+                }
+
                 // On-chain auto-cashout requires the store to have an on-chain
                 // xpub / static address — refuse to save otherwise so we never
                 // select a destination that can't actually receive funds.
@@ -4548,6 +4567,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new Exception('Invalid swaps enabled value');
                 }
                 $enabled = (int)$rawEnabled;
+                // No swap provider is registered (Zeus and Boltz both suspended
+                // service in August 2026): the rail can never work, so turning
+                // it on is refused before any other check. Turning it OFF, and
+                // every other setting on the card, still saves.
+                if ($enabled === SwapsConfig::FORCE_ON && !SwapProviderFactory::hasProviders()) {
+                    throw new Exception(
+                        'Submarine swaps cannot be enabled: no swap providers are currently operating.'
+                    );
+                }
                 // Submarine swaps settle on-chain, so turning them on requires
                 // the store to have an on-chain xpub / static address. Refuse +
                 // warn otherwise rather than saving a setting that can't work.
@@ -8818,7 +8846,7 @@ header('Cache-Control: no-cache, must-revalidate');
                                         <li>Lowest fees</li>
                                     </ul>
                                 </div>
-                                <div class="aw-col" data-aw-mode="1" tabindex="0" role="button" aria-pressed="false">
+                                <div class="aw-col" id="aw-store-onchain-col" data-aw-mode="1" tabindex="0" role="button" aria-pressed="false">
                                     <span class="aw-col-check">&#10003;</span>
                                     <div class="aw-col-head"><span class="aw-col-name">On-chain Withdrawal</span></div>
                                     <div class="aw-col-desc">Withdraw to On-chain Address.</div>
@@ -8827,6 +8855,11 @@ header('Cache-Control: no-cache, must-revalidate');
                                         <li>Works with all Bitcoin wallets</li>
                                         <li>Funds may sit in the mint until sufficient for the on-chain transaction fee (custodial risk)</li>
                                     </ul>
+                                    <!-- Shown by renderAutoMeltMode() while no swap provider is registered:
+                                         the on-chain sweep runs through a submarine swap, so it cannot be selected. -->
+                                    <div id="aw-store-onchain-unavailable" class="hidden" style="margin-top:0.5rem; font-size:0.8rem; color: var(--warning, #f59e0b);">
+                                        &#9888; Unavailable: no submarine swap providers are currently operating.
+                                    </div>
                                 </div>
                             </div>
                             <p class="form-help" style="margin-top:0.6rem;">
@@ -9269,6 +9302,22 @@ header('Cache-Control: no-cache, must-revalidate');
                                     Invoices fall back to Lightning / mint until it is enabled.
                                 </div>
                             <?php endif; ?>
+                            <!-- Shown by refreshStoreSwapsCard() while no swap provider is
+                                 registered (dashboardData.swaps.providersAvailable === false).
+                                 Zeus and Boltz both suspended service in August 2026. -->
+                            <div id="store-swaps-no-providers" class="hidden" style="margin-bottom:0.75rem; padding:0.75rem; border-radius:8px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); font-size:0.85rem;">
+                                <strong>&#9888; No submarine swap providers are currently operating.</strong>
+                                The public swap services this server integrated with (Zeus, Boltz)
+                                suspended operations in August 2026. Submarine swaps cannot be enabled
+                                until a provider is available again; Lightning invoices use your other
+                                Lightning payment paths and the Cashu mint instead.
+                            </div>
+                            <div id="store-swaps-dead-rail-warning" class="hidden" style="margin-bottom:0.75rem; padding:0.75rem; border-radius:8px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.35); font-size:0.85rem;">
+                                <strong>&#9888; Submarine swaps are switched on for this store but have no provider.</strong>
+                                Every swap attempt fails immediately and the invoice continues with the
+                                next Lightning payment path (or errors in strict mode). Turn swaps off
+                                below to stop recording the failed attempts.
+                            </div>
 
                             <div class="toggle-container">
                                 <span><strong>Enable submarine swaps</strong> (this store)</span>
@@ -9281,6 +9330,8 @@ header('Cache-Control: no-cache, must-revalidate');
                                 Currently effective: <strong id="store-swaps-effective">&mdash;</strong>
                             </p>
 
+                            <!-- Provider-dependent controls; hidden while no provider is registered. -->
+                            <div id="store-swaps-provider-settings">
                             <div class="form-group" style="margin-top: 1rem;">
                                 <label class="form-label">Providers</label>
                                 <div id="store-swaps-provider-checkboxes" style="display: flex; flex-direction: column; gap: 0.4rem; padding: 0.5rem 0;">
@@ -9323,9 +9374,10 @@ header('Cache-Control: no-cache, must-revalidate');
                                        placeholder="provider default" min="0" step="1" style="max-width: 9rem;">
                                 <p class="form-help">
                                     Local floor in addition to the provider's own minimum. Leave blank
-                                    to use the provider's minimum (Boltz mainnet: 10,000 sats).
+                                    to use the provider's minimum (typically around 10,000 sats).
                                 </p>
                             </div>
+                            </div><!-- /store-swaps-provider-settings -->
 
                             <div class="form-group" style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--border-color, rgba(255,255,255,0.08));">
                                 <label class="form-label">Cashu mint fallback (this store)</label>
@@ -16359,8 +16411,20 @@ header('Cache-Control: no-cache, must-revalidate');
         // User picked a column. Reflect it into the hidden control that the
         // existing save flow reads, and fire the live-preview 'change'
         // listener so the effective-mode hint updates immediately.
+        // False while no swap provider is registered (dashboardData.swaps
+        // .providersAvailable === false; the stock install since Zeus and
+        // Boltz suspended service in August 2026).
+        function swapProvidersAvailable() {
+            return !(dashboardData && dashboardData.swaps && dashboardData.swaps.providersAvailable === false);
+        }
+
         function selectAwColumn(container, mode) {
             const scope = container.getAttribute('data-aw-scope');
+            if (scope === 'store' && String(mode) === '1' && !swapProvidersAvailable()) {
+                // The on-chain sweep is a submarine swap; refused here and
+                // server-side (save_auto_melt) alike.
+                return awError('aw-store-error', 'On-chain withdrawal is unavailable: no submarine swap providers are currently operating.');
+            }
             highlightAwColumn(container, mode);
             if (scope === 'store') {
                 clearAwError('aw-store-error');
@@ -16628,6 +16692,28 @@ header('Cache-Control: no-cache, must-revalidate');
             return hints;
         }
 
+        // While no swap provider is registered the 'swap' slot is not shown:
+        // the widget renders the other five paths and the posted order keeps
+        // the slot immediately BEFORE the Cashu mint (so strict no-mint-
+        // fallback keeps its meaning and the server still receives the full
+        // six-type permutation it validates). lnRailOrder itself always
+        // holds all six types.
+        function lnRailSlotHidden() {
+            return !swapProvidersAvailable();
+        }
+
+        function visibleLnRailOrder() {
+            return lnRailSlotHidden() ? lnRailOrder.filter(t => t !== 'swap') : lnRailOrder.slice();
+        }
+
+        function setLnRailOrderFromVisible(visible) {
+            if (!lnRailSlotHidden()) { lnRailOrder = visible.slice(); return; }
+            const full = visible.filter(t => t !== 'swap');
+            const cashuAt = full.indexOf('cashu');
+            full.splice(cashuAt === -1 ? full.length : cashuAt, 0, 'swap');
+            lnRailOrder = full;
+        }
+
         // Shared row builder for the small fixed-item priority widgets (the
         // Lightning type order and the on-chain source order). Rows carry
         // data-rail for tests; buttons get stable ids "<idPrefix>-up-<key>" /
@@ -16680,15 +16766,18 @@ header('Cache-Control: no-cache, must-revalidate');
         function renderLnRailOrder() {
             const list = document.getElementById('ln-rail-order-list');
             if (!list) return;
-            renderOrderWidget(list, lnRailOrder, LN_RAIL_LABELS, 'ln-rail-order', moveLnRailOrder, lnRailHints());
+            if (lnRailSlotHidden()) setLnRailOrderFromVisible(visibleLnRailOrder());
+            renderOrderWidget(list, visibleLnRailOrder(), LN_RAIL_LABELS, 'ln-rail-order', moveLnRailOrder, lnRailHints());
         }
 
         function moveLnRailOrder(index, delta) {
+            const visible = visibleLnRailOrder();
             const target = index + delta;
-            if (target < 0 || target >= lnRailOrder.length) return;
-            const tmp = lnRailOrder[index];
-            lnRailOrder[index] = lnRailOrder[target];
-            lnRailOrder[target] = tmp;
+            if (target < 0 || target >= visible.length) return;
+            const tmp = visible[index];
+            visible[index] = visible[target];
+            visible[target] = tmp;
+            setLnRailOrderFromVisible(visible);
             renderLnRailOrder();
         }
 
@@ -17136,6 +17225,18 @@ header('Cache-Control: no-cache, must-revalidate');
             if (minSatsEl && am.swapMinSats != null) minSatsEl.textContent = Number(am.swapMinSats).toLocaleString();
             const maxPctEl = document.getElementById('auto-melt-mode-max-fee-pct');
             if (maxPctEl && am.swapMaxFeePct != null) maxPctEl.textContent = am.swapMaxFeePct + '%';
+
+            // No swap provider registered: the On-chain column is inert and
+            // says why (the sweep would run through a submarine swap).
+            const onchainCol = document.getElementById('aw-store-onchain-col');
+            const onchainUnavailable = document.getElementById('aw-store-onchain-unavailable');
+            const provAvail = swapProvidersAvailable();
+            if (onchainCol) {
+                onchainCol.dataset.unavailable = provAvail ? '' : '1';
+                onchainCol.setAttribute('aria-disabled', provAvail ? 'false' : 'true');
+                onchainCol.style.opacity = provAvail ? '' : '0.55';
+            }
+            if (onchainUnavailable) onchainUnavailable.classList.toggle('hidden', provAvail);
 
             // Reflect the override into the column selector + show the on-chain
             // warning when On-chain is picked but no xpub/address is configured.
@@ -17783,6 +17884,23 @@ header('Cache-Control: no-cache, must-revalidate');
             if (enabledEl) enabledEl.checked = !!s.enabled;
             if (eff) eff.textContent = s.effective ? 'on' : 'off';
 
+            // No registered provider (the stock install since Zeus and Boltz
+            // suspended service): notice instead of the provider list, the
+            // enable toggle locked, and a red warning when the store still
+            // has the rail switched on (it fails immediately on every
+            // invoice). Turning swaps OFF stays possible.
+            const providersAvailable = s.providersAvailable !== false;
+            const noProv = document.getElementById('store-swaps-no-providers');
+            const deadWarn = document.getElementById('store-swaps-dead-rail-warning');
+            const provSettings = document.getElementById('store-swaps-provider-settings');
+            if (noProv) noProv.classList.toggle('hidden', providersAvailable);
+            if (deadWarn) deadWarn.classList.toggle('hidden', providersAvailable || !s.enabled);
+            if (provSettings) provSettings.classList.toggle('hidden', !providersAvailable);
+            if (enabledEl) {
+                enabledEl.disabled = !providersAvailable && !s.enabled;
+                enabledEl.title = providersAvailable ? '' : 'No submarine swap providers are currently operating.';
+            }
+
             // Provider checkboxes. Order: providerOrder (enabled, in
             // preference order) first, then the rest of knownProviders
             // disabled-by-default.
@@ -17904,6 +18022,13 @@ header('Cache-Control: no-cache, must-revalidate');
             }
             clearAwError('store-swaps-error');
             const enabled = document.getElementById('store-swaps-enabled').checked ? '1' : '0';
+            const providersAvailable = !(dashboardData && dashboardData.swaps
+                && dashboardData.swaps.providersAvailable === false);
+            // No registered provider: the rail can never work, so turning it
+            // on is refused here and server-side alike.
+            if (enabled === '1' && !providersAvailable) {
+                return awError('store-swaps-error', 'Submarine swaps cannot be enabled: no swap providers are currently operating.');
+            }
             // Turning swaps on requires an on-chain address; warn + don't save.
             if (enabled === '1' && !storeHasOnchain()) {
                 return awError('store-swaps-error', 'Submarine swaps require an on-chain xpub or address on the Bitcoin tab.');

@@ -36,9 +36,10 @@
  *                CASHUPAY_EXTERNAL_CRON — see SetupFlow::externalCronConfigured)
  *   done         Completion, e-commerce pairing
  *
- * Submarine swaps have no screen of their own: they are switched on
- * automatically when the store ends up with an xpub on a host that can sign
- * swaps (GMP), see setupFinalizeRails().
+ * Submarine swaps have no screen and are never switched on by the wizard:
+ * no swap provider is registered (Zeus and Boltz both suspended service in
+ * August 2026 — see includes/swap/factory.php), so setupFinalizeRails()
+ * writes the store flag OFF explicitly.
  *
  * `?mode=add_store` (from the admin panel) runs store → mints only and then
  * returns to admin; it never shows the pre-store or post-mints screens.
@@ -473,10 +474,12 @@ function setupAddStoreHandoff(string $storeId): string {
  *   1. Strike installation type: the mints screen never showed, so apply
  *      its "no mints" answer (strict pin, so a mint can't be acquired later
  *      without an explicit decision).
- *   2. Submarine swaps default ON whenever they can work: the store has an
- *      xpub (swaps derive a fresh address per swap) and the host can sign
- *      them (GMP). Otherwise OFF. There is no swaps screen any more.
- *   3. Auto-cashout rail (SetupFlow::resolveAutoCashout) — depends on 2.
+ *   2. Submarine swaps are written OFF. No swap provider is registered
+ *      (see includes/swap/factory.php), so the wizard never enables a rail
+ *      that would fail on every invoice; the explicit write keeps the store
+ *      off the legacy -1 value. There is no swaps screen.
+ *   3. Auto-cashout rail (SetupFlow::resolveAutoCashout): Lightning when
+ *      the store has a Lightning destination, otherwise off.
  *   4. First run: mark setup complete and send the deferred first
  *      usage-statistics report, if the operator opted in on screen two.
  *      add_store: hand off to admin (or to the seed panel when this answer
@@ -494,13 +497,7 @@ function setupFinalizeRails(string $storeId): ?string {
         Config::updateStore($storeId, ['primary_mint_source' => 'manual']);
     }
 
-    require_once __DIR__ . '/includes/onchain/wallet.php';
-    $swapsPossible = SetupFlow::onchainState($storeId)['hasXpub']
-        && OnchainWallet::environmentError() === null;
-    SwapsConfig::setStoreOverride(
-        $storeId,
-        $swapsPossible ? SwapsConfig::FORCE_ON : SwapsConfig::FORCE_OFF
-    );
+    SwapsConfig::setStoreOverride($storeId, SwapsConfig::FORCE_OFF);
 
     SetupFlow::resolveAutoCashout($storeId);
 
@@ -1061,9 +1058,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 StoreLnAddresses::replaceForStore($storeId, $gated['entries']);
                 OnchainConfig::setStrikeEnabled($storeId, $strikeOnchainWanted ? 1 : 0);
-                // Auto-cashout mode isn't decided here: which rail sweeps the
-                // mint balance depends on the swaps and mints answers still to
-                // come. setupResolveAutoCashout() settles it at the end.
+                // Auto-cashout isn't decided here: whether there is a mint
+                // balance to sweep depends on the mints answer still to
+                // come. SetupFlow::resolveAutoCashout() settles it at the end.
 
                 // Re-resolve (inside setupAdvanceRail): the Strike on-chain
                 // answer just saved decides whether the zeroconf screen (next
@@ -1279,7 +1276,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 // Last rail screen for every installation type that shows it:
-                // setupAdvanceRail finalises the install (swaps default,
+                // setupAdvanceRail finalises the install (swaps written off,
                 // auto-cashout rail, setup_complete / add_store hand-off).
                 $step = setupAdvanceRail('mints', $storeId);
                 break;
@@ -2240,9 +2237,9 @@ function renderUrlModeDetectionScript(): void { ?>
             // source (xpub/static destination or Strike on-chain minting),
             // so the counter never promises a screen that won't appear.
             $renderStoreId = $_SESSION['setup_store_id'] ?? null;
-            // Destination-only state (the swaps screen needs hasXpub); the
-            // sequence itself gates zeroconf on zeroConfApplicable, which
-            // additionally counts Strike on-chain minting.
+            // Destination-only state; the sequence itself gates zeroconf on
+            // zeroConfApplicable, which additionally counts Strike on-chain
+            // minting.
             $renderOnchain = SetupFlow::onchainState($renderStoreId);
             $renderSteps = setupFlowSteps($renderStoreId);
             $displayIndex = array_search($step, $renderSteps, true);
@@ -2483,7 +2480,7 @@ function renderUrlModeDetectionScript(): void { ?>
                 <?php else: ?>
                     <?php
                     // GMP is only a blocker for the types that lean on xpub
-                    // wallets and swaps (own wallet, Cashu mint). A Strike
+                    // wallets (own wallet, Cashu mint). A Strike
                     // install never touches either, and "something else"
                     // gets the warning but is not held on this screen by it.
                     $gmpHoldsScreen = !function_exists('gmp_init')
@@ -2492,8 +2489,8 @@ function renderUrlModeDetectionScript(): void { ?>
                     <?php if (!function_exists('gmp_init')): ?>
                         <!-- BCMath satisfies the hard requirement (Cashu,
                              noffers, and NWC all fall back to it), but xpub
-                             derivation and swap signing run through libraries
-                             that only speak GMP. Flagged here, on the first
+                             derivation runs through libraries that only speak
+                             GMP. Flagged here, on the first
                              screen with a requirements list, so a shared-host
                              operator learns before investing time in the
                              wizard — the affected steps repeat it.
@@ -2504,9 +2501,9 @@ function renderUrlModeDetectionScript(): void { ?>
                             <strong>Heads up: PHP's GMP extension is not enabled.</strong>
                             Payments, Lightning (NWC/noffers), and Cashu still work on
                             the slower BCMath fallback, but xpub-based on-chain wallets
-                            and submarine swaps need GMP &mdash; ask your hosting
-                            provider to enable <code>php-gmp</code> for the fastest,
-                            best-tested cryptography and to unlock everything.
+                            need GMP &mdash; ask your hosting provider to enable
+                            <code>php-gmp</code> for the fastest, best-tested
+                            cryptography and to unlock everything.
                         </div>
                     <?php endif; ?>
                     <?php if ($networkFsWarning !== null): ?>
@@ -3893,14 +3890,11 @@ define('CASHUPAY_DATA_DIR', '/home/youruser/cashupay-data');</pre>
                 </p>
                 <p style="margin-bottom: 0.75rem;">
                     Think of it as the last fallback for Lightning &mdash; it
-                    only steps in when you've got no online lightning wallet
-                    AND a submarine swap won't work (like tiny payments, since
-                    swap providers rarely go under ~$10).
+                    only steps in when you've got no online lightning wallet.
                 </p>
                 <p style="margin-bottom: 0.75rem;">
-                    Any funds that land in your mint get swept to your on-chain
-                    or lightning wallet automatically, as soon as the fees make
-                    sense.
+                    Any funds that land in your mint get swept to your lightning
+                    wallet automatically, as soon as the fees make sense.
                 </p>
                 <p style="margin-bottom: 1.5rem;">
                     ⚠️ One thing to know: mints are custodial &mdash; they could
@@ -3913,15 +3907,6 @@ define('CASHUPAY_DATA_DIR', '/home/youruser/cashupay-data');</pre>
                         Cashu mints need PHP's GMP or BCMath extension, and this
                         server has neither. Ask your hosting provider to enable
                         <code>php-gmp</code> before switching a mint on.
-                    </div>
-                <?php elseif (!function_exists('gmp_init')): ?>
-                    <div class="warning" style="margin-bottom: 1rem;">
-                        Mint payments will work on this server, but the automatic
-                        sweep to your on-chain wallet runs over a submarine swap,
-                        which needs PHP's GMP extension. Until your hosting
-                        provider enables <code>php-gmp</code>, funds will stay at
-                        the mint (or drain via your Lightning address if you set
-                        one up).
                     </div>
                 <?php endif; ?>
 
@@ -4352,8 +4337,9 @@ define('CASHUPAY_DATA_DIR', '/home/youruser/cashupay-data');</pre>
                 $doneStore = $doneStoreId ? Config::getStore($doneStoreId) : null;
                 $doneHasLn = $doneStoreId ? (StoreLnAddresses::addressesForStore($doneStoreId) !== []) : false;
                 $doneHasMint = !empty($doneStore['mint_url']) && !empty($doneStore['seed_phrase']);
-                $doneHasSwaps = $doneStoreId ? SwapsConfig::isEnabledForStore($doneStoreId) : false;
-                $doneHasAnyRail = $doneOnchain['configured'] || $doneHasLn || $doneHasMint || $doneHasSwaps;
+                // Submarine swaps are not a rail here: the wizard never
+                // enables them (no provider is registered).
+                $doneHasAnyRail = $doneOnchain['configured'] || $doneHasLn || $doneHasMint;
                 $doneKnowsStore = $doneStore !== null;
                 ?>
                 <?php if ($doneKnowsStore && !$doneHasAnyRail): ?>

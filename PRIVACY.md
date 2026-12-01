@@ -259,17 +259,6 @@ for Bitcoin apply: you can point the rail at your own ECX Esplora instance, in w
 is used exclusively unless you tick the public-fallback opt-in. Stores without the eCash rail
 configured never contact these explorers.
 
-### Submarine swap providers — Zeus, Boltz
-
-If you enable swaps (off by default; converts Lightning receipts to on-chain funds), the
-server requests quotes from the enabled providers and creates swaps with the cheaper one:
-[Zeus](https://zeusln.com) (`swaps.zeuslsp.com`,
-[Privacy](https://zeusln.com/privacy-policy)) and
-[Boltz](https://boltz.exchange) ([Terms](https://boltz.exchange/terms) ·
-[Privacy](https://boltz.exchange/privacy)). The chosen provider sees your server's IP
-address, swap amounts and timing, per-swap public keys, and the claim transaction — which
-contains the on-chain address the funds land on.
-
 ### Software updates — GitHub
 
 Once a day the server asks GitHub (`api.github.com`) whether a newer release exists, so the
