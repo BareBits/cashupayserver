@@ -511,7 +511,8 @@ the response carries a `rewards` object; the key is absent otherwise:
 `earned*` describe the cash back the payment produced in the store's
 rewards currency, with whether and to which account it has been credited.
 The payment page does the rest: on a pending invoice it offers "Apply
-rewards" (username only) and "Remove"; on the paid screen it credits the
+rewards" next to the "Pay with … wallet" button (the username form opens
+below the QR code) and "Remove"; on the paid screen it credits the
 earn automatically when the account is known, or asks the payer for a
 username to claim it within 24 hours.
 

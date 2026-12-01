@@ -4,9 +4,11 @@
  * HTTP round trip (php -S + router.php) against a mock mint, with the
  * exchange rate seeded into the cache the server reads:
  *
- *   - Render: a New invoice of a rewards store offers "Apply rewards" (with
- *     the inline username form + hint); a store with rewards off and a tip
- *     jar invoice do not; the amount line of an invoice without rewards is
+ *   - Render: a New invoice of a rewards store offers "Apply rewards" in the
+ *     payment method's button row, right after "Pay with BTC wallet" and
+ *     below the QR code, with the username form (+ hint) rendered hidden
+ *     below the method blocks; a store with rewards off and a tip jar
+ *     invoice do not; the amount line of an invoice without rewards is
  *     unchanged.
  *   - rewards_apply (funded account): JSON contract; the reloaded page shows
  *     the original struck through, the effective amount with the re-sourced
@@ -123,8 +125,26 @@ $inv = Invoice::create('s_usd', ['amount' => '10.00', 'currency' => 'USD']);
 $A = $inv['id'];
 $html = page($A);
 assert_eq('10.00 USD (10,000 sats)', amount_line($html, 'payment-pending'), 'plain amount line without rewards');
-assert_true(str_contains($html, 'id="rewards-apply-btn">Apply rewards</button>'), 'Apply rewards button');
-assert_true(str_contains($html, 'class="rewards-form hidden" id="rewards-apply-form"'), 'inline form starts hidden');
+$APPLY_BTN = 'class="btn btn-secondary rewards-apply-btn" data-rewards-apply';
+assert_true(str_contains($html, $APPLY_BTN), 'Apply rewards button');
+assert_true(preg_match('/<button type="button" ' . preg_quote($APPLY_BTN, '/') . '[^>]*>(?:(?!<\/button>).)*Apply rewards<\/button>/s', $html) === 1, 'Apply rewards label');
+assert_false(str_contains($html, 'id="rewards-apply-btn"'), 'no Apply button above the QR code (old placement)');
+// Placement: inside the Lightning method block, after the QR container,
+// right after "Pay with BTC wallet" and before "Copy Invoice"; the one
+// username form sits below the method blocks, above the invoice details.
+$lnBlock = strpos($html, 'data-method-block="lightning"');
+assert_true($lnBlock !== false, 'lightning method block');
+$qrPos = strpos($html, 'id="qr-lightning"', $lnBlock);
+$payPos = strpos($html, 'Pay with BTC wallet', $lnBlock);
+$applyPos = strpos($html, $APPLY_BTN, $lnBlock);
+$copyPos = strpos($html, 'Copy Invoice', $lnBlock);
+assert_true($qrPos !== false && $payPos !== false && $applyPos !== false && $copyPos !== false, 'row pieces present');
+assert_true($qrPos < $payPos && $payPos < $applyPos && $applyPos < $copyPos, 'Apply rewards sits next to Pay with BTC wallet, below the QR code');
+$formPos = strpos($html, 'class="rewards-form hidden" id="rewards-apply-form"');
+$detailsPos = strpos($html, 'class="invoice-details"');
+assert_true($formPos !== false, 'inline form starts hidden');
+assert_true($formPos > $copyPos && $detailsPos !== false && $formPos < $detailsPos, 'the username form renders below the button row, above the invoice details');
+assert_eq(1, substr_count($html, 'id="rewards-apply-form"'), 'one form for every Apply button');
 assert_true(str_contains($html, 'id="rewards-apply-username" name="username"'), 'username input');
 assert_true(str_contains($html, 'autocomplete="off" inputmode="text"'), 'input attributes');
 assert_true(str_contains($html, 'maxlength="64" pattern="[A-Za-z0-9]+" required'), 'client-side pattern mirrors Rewards::USERNAME_PATTERN');
@@ -142,7 +162,7 @@ assert_eq(['earned' => null, 'applied' => null, 'withdraw' => null], $p['rewards
 
 $off = Invoice::create('s_off', ['amount' => '10.00', 'currency' => 'USD']);
 $html = page($off['id']);
-assert_false(str_contains($html, 'id="rewards-apply-btn"'), 'store with rewards off: no Apply button');
+assert_false(str_contains($html, $APPLY_BTN), 'store with rewards off: no Apply button (the static CSS/JS still name the class)');
 assert_false(str_contains($html, 'id="rewards-claim"'), 'store with rewards off: no claim block');
 assert_false(str_contains($html, 'class="rewards-'), 'store with rewards off: no rewards markup at all (the static JS still names the ids)');
 assert_eq('10.00 USD (10,000 sats)', amount_line($html, 'payment-pending'));
@@ -150,7 +170,7 @@ assert_eq('10.00 USD (10,000 sats)', amount_line($html, 'payment-pending'));
 $jar = Invoice::create('s_usd', ['amount' => '5.00', 'currency' => 'USD']);
 Database::update('invoices', ['tip_jar_id' => 'jar_x'], 'id = ?', [$jar['id']]);
 $html = page($jar['id']);
-assert_false(str_contains($html, 'id="rewards-apply-btn"'), 'tip jar invoice: no Apply button');
+assert_false(str_contains($html, $APPLY_BTN), 'tip jar invoice: no Apply button (the static CSS/JS still name the class)');
 assert_false(str_contains($html, 'id="rewards-applied-block"'), 'tip jar invoice: nothing applied');
 
 // ---------------------------------------------------------------- apply
@@ -169,7 +189,8 @@ assert_eq('<s class="amount-original">10.00 USD</s><span class="amount-effective
     amount_line($html, 'payment-success'), 'success amount line matches');
 assert_true(str_contains($html, 'id="rewards-applied-text">Rewards applied: −1.50 USD (Alice)</span>'), 'Rewards applied line');
 assert_true(str_contains($html, 'id="rewards-remove-btn">Remove</button>'), 'Remove button on the pending screen');
-assert_false(str_contains($html, 'id="rewards-apply-btn"'), 'no second Apply while applied');
+assert_false(str_contains($html, $APPLY_BTN), 'no second Apply while applied (the static CSS/JS still name the class)');
+assert_false(str_contains($html, 'id="rewards-apply-form"'), 'no username form while applied');
 // The success screen's copy of the line has no Remove.
 $successStart = strpos($html, 'id="payment-success"');
 assert_true(str_contains(substr($html, $successStart), 'Rewards applied: −1.50 USD (Alice)'), 'success screen also names the discount');
@@ -189,7 +210,7 @@ assert_eq(['ok' => true], $r['json']);
 assert_eq(10000, (int)row($A)['amount_sats'], 'back to the full sats');
 $html = page($A);
 assert_eq('10.00 USD (10,000 sats)', amount_line($html, 'payment-pending'), 'plain amount again');
-assert_true(str_contains($html, 'id="rewards-apply-btn">Apply rewards</button>'), 'Apply offered again');
+assert_true(str_contains($html, $APPLY_BTN), 'Apply offered again');
 assert_false(str_contains($html, 'id="rewards-remove-btn"'), 'no Remove');
 $r = post($A, 'rewards_remove');
 assert_eq(400, $r['status']);
