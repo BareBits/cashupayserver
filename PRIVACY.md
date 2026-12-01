@@ -342,6 +342,17 @@ and on the payer's own invoice page; it is not sent anywhere. Rewards introduce 
 external service: pricing a balance uses the exchange-rate providers of section 3 that the
 server already consults.
 
+If you additionally allow **rewards withdrawals**, a payer may paste a destination of their
+own on the paid page — a Lightning address or LNURL (a provider *they* chose), a CLINK noffer
+(a Nostr relay *they* chose) or a BOLT11 invoice — and your server contacts that provider or
+relay exactly as it does for your own cashout destinations in section 2: it fetches the
+LNURL-pay endpoint and callback (sending the amount and the comment
+`BareBits rewards withdrawal`), or sends an encrypted invoice request to the noffer's relay.
+That provider sees your server's IP address, the amount and the timing; it learns nothing
+about the sale or the invoice. Your mint then pays the resulting invoice and sees the payout
+destination like any other melt. Each withdrawal is recorded locally (`rewards_withdrawals`:
+account, amount, a shortened form of the destination, outcome).
+
 ## 8. A note on DNS
 
 Any outbound connection above also resolves the target hostname through the DNS resolver

@@ -140,20 +140,21 @@ def test_rewards_view_lists_accounts_search_and_store_filter(shared_configured: 
     assert "1,500 sats" in cells[1], cells
     assert cells[2] == "2,000 sats", cells  # earned (sats)
     assert cells[3] == "500 sats", cells    # spent
-    assert cells[4].strip() not in ("", "—"), cells  # last activity rendered
+    assert cells[4] == "0 sats", cells       # withdrawn (none yet)
+    assert cells[5].strip() not in ("", "—"), cells  # last activity rendered
     # textContent: the header cells are CSS-uppercased.
     headers = page.evaluate("() => [...document.querySelectorAll('#rewards-table thead th')].map(th => th.textContent.trim())")
-    assert headers == ["Username", "Balance", "Earned", "Spent", "Last activity"], headers
+    assert headers == ["Username", "Balance", "Earned", "Spent", "Withdrawn", "Last activity"], headers
     # The figure headers sit over the figures (both right-aligned) and the
     # three figure columns size to their content rather than spreading out.
     aligns = page.evaluate(
         "() => [...document.querySelectorAll('#rewards-table thead th')].map(th => getComputedStyle(th).textAlign)"
     )
-    assert aligns == ["left", "right", "right", "right", "left"], aligns
+    assert aligns == ["left", "right", "right", "right", "right", "left"], aligns
     widths = page.evaluate(
         "() => [...document.querySelector('#rewards-table thead tr').children].map(th => th.getBoundingClientRect().width)"
     )
-    assert widths[0] > max(widths[1:4]) * 2, widths
+    assert widths[0] > max(widths[1:5]) * 2, widths
     # No inline enable form while rewards are on.
     assert page.evaluate("() => document.getElementById('rewards-enable-inline').classList.contains('hidden')")
 

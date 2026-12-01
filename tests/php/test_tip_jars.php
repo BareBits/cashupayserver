@@ -201,6 +201,8 @@ $pdo = Database::getInstance();
 // The current getInstance() marker is the store-admin set (and the rewards
 // and Cashu-maximum sets before it): drop them too, or the marker is still
 // present and migrations never re-run.
+$pdo->exec("ALTER TABLE stores DROP COLUMN rewards_reserve_sats");
+$pdo->exec("DROP TABLE rewards_withdrawals");
 $pdo->exec("ALTER TABLE stores DROP COLUMN trusted_mints_enabled");
 $pdo->exec("DROP TABLE user_store_access");
 $pdo->exec("ALTER TABLE stores DROP COLUMN rewards_percent");

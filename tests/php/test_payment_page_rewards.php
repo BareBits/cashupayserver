@@ -136,9 +136,9 @@ assert_false(str_contains($html, 'id="rewards-remove-btn"'), 'no Remove yet');
 assert_eq(true, has_hidden($html, 'rewards-claim'), 'claim block rendered hidden on a New invoice (filled by the poll later)');
 assert_eq(true, has_hidden($html, 'rewards-credited'), 'credited line hidden');
 assert_true(str_contains($html, $CLAIM_COPY), 'claim copy present in the DOM');
-assert_true(str_contains($html, 'let rewardsState = {"earned":null,"applied":null}'), 'JS bootstrap state');
+assert_true(str_contains($html, 'let rewardsState = {"earned":null,"applied":null,"withdraw":null}'), 'JS bootstrap state');
 $p = poll($A);
-assert_eq(['earned' => null, 'applied' => null], $p['rewards'], 'poll of a New invoice carries an empty rewards object');
+assert_eq(['earned' => null, 'applied' => null, 'withdraw' => null], $p['rewards'], 'poll of a New invoice carries an empty rewards object');
 
 $off = Invoice::create('s_off', ['amount' => '10.00', 'currency' => 'USD']);
 $html = page($off['id']);
@@ -263,14 +263,14 @@ assert_true(str_contains($html, 'id="rewards-claim-skip">Skip</button>'), 'Skip 
 assert_eq(true, has_hidden($html, 'rewards-credited'), 'credited line hidden while unclaimed');
 assert_eq('20.00 USD (20,000 sats)', amount_line($html, 'payment-success'), 'no discount: plain amount');
 assert_false(str_contains($html, 'Rewards applied:'), 'nothing applied');
-assert_true(str_contains($html, 'let rewardsState = {"earned":{"display":"0.40 USD","fiatDisplay":null,"claimable":true,"claimedTo":null},"applied":null}'), 'bootstrap state carries the earn');
+assert_true(str_contains($html, 'let rewardsState = {"earned":{"display":"0.40 USD","fiatDisplay":null,"claimable":true,"claimedTo":null},"applied":null,"withdraw":null}'), 'bootstrap state carries the earn');
 $p = poll($D);
 assert_eq(['display' => '0.40 USD', 'fiatDisplay' => null, 'claimable' => true, 'claimedTo' => null], $p['rewards']['earned'], 'poll carries the claimable earn');
 assert_null($p['rewards']['applied']);
 
 $r = post($D, 'rewards_claim', ['username' => ' Carol ']);
 assert_eq(200, $r['status'], 'claim: ' . $r['body']);
-assert_eq(['ok' => true, 'credited' => ['display' => '0.40 USD', 'username' => 'Carol']], $r['json'], 'rewards_claim JSON contract');
+assert_eq(['ok' => true, 'credited' => ['display' => '0.40 USD', 'username' => 'Carol'], 'withdraw' => null], $r['json'], 'rewards_claim JSON contract (withdrawals off: no offer)');
 assert_eq(400000, (int)Rewards::getAccount('s_usd', 'carol')['balance_micro'], 'credited');
 $html = page($D);
 assert_eq(true, has_hidden($html, 'rewards-claim'), 'prompt gone after the claim');

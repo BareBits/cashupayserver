@@ -214,16 +214,16 @@ assert_eq(200, $r['status'], 'export ok');
 assert_true(str_starts_with($r['headers']['content-type'] ?? '', 'text/csv'), 'text/csv content type: ' . ($r['headers']['content-type'] ?? ''));
 assert_true(str_contains($r['headers']['content-disposition'] ?? '', 'rewards-'), 'attachment filename');
 $rows = csv_rows($r['body']);
-assert_eq(['Store', 'Username', 'Currency', 'Balance', 'Reserved', 'Earned', 'Spent', 'Created at (UTC)', 'Last activity (UTC)'], $rows[0], 'CSV header');
+assert_eq(['Store', 'Username', 'Currency', 'Balance', 'Reserved', 'Earned', 'Spent', 'Withdrawn', 'Created at (UTC)', 'Last activity (UTC)'], $rows[0], 'CSV header');
 assert_eq(5, count($rows), 'header + four accounts');
 $byUser = [];
 foreach (array_slice($rows, 1) as $row) {
-    assert_eq(9, count($row), 'nine cells per row');
+    assert_eq(10, count($row), 'ten cells per row');
     $byUser[$row[1]] = $row;
 }
-assert_eq(['Alpha', 'Alice', 'USD', '1.250000', '0.000000', '1.250000', '0.000000'], array_slice($byUser['Alice'], 0, 7), 'Alice row');
-assert_true(preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $byUser['Alice'][7]) === 1, 'created_at formatted');
-assert_true(preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $byUser['Alice'][8]) === 1, 'last_activity formatted');
+assert_eq(['Alpha', 'Alice', 'USD', '1.250000', '0.000000', '1.250000', '0.000000', '0.000000'], array_slice($byUser['Alice'], 0, 8), 'Alice row');
+assert_true(preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $byUser['Alice'][8]) === 1, 'created_at formatted');
+assert_true(preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $byUser['Alice'][9]) === 1, 'last_activity formatted');
 assert_eq(['Beta', 'Carol', 'sat', '1500.000000'], array_slice($byUser['Carol'], 0, 4), 'Carol row in sats');
 // The formula-shaped username is neutralised: the cell starts with an apostrophe.
 assert_true(isset($byUser["'" . $hostileName]), 'hostile username neutralised by csvCell: ' . json_encode(array_keys($byUser)));
@@ -246,7 +246,7 @@ function post_json(HttpDriver $srv, string $tok, array $post, int $expect): arra
 }
 $j = post_json($srv, $tok, ['action' => 'save_rewards_settings', 'store_id' => 'store_rw_b', 'enabled' => '1', 'percent' => '1.5'], 200);
 assert_eq(true, $j['success'], 'enable succeeds');
-assert_eq(['enabled' => true, 'percent' => 1.5, 'currency' => 'sat', 'live' => true], $j['settings'], 'settings echoed, currency pinned to sat');
+assert_eq(['enabled' => true, 'percent' => 1.5, 'currency' => 'sat', 'live' => true, 'withdrawEnabled' => false, 'withdrawLive' => false, 'withdrawMinMicro' => 0, 'reserveSats' => 0], $j['settings'], 'settings echoed, currency pinned to sat');
 $rowB = Config::getStore('store_rw_b');
 assert_eq(1, (int)$rowB['rewards_enabled'], 'persisted enabled');
 assert_eq(1.5, (float)$rowB['rewards_percent'], 'persisted percent');
@@ -270,7 +270,7 @@ assert_true(str_contains($j['error'], 'Store ID'), 'missing store id');
 
 // Disable: the percent is remembered (and an invalid typed value is ignored).
 $j = post_json($srv, $tok, ['action' => 'save_rewards_settings', 'store_id' => 'store_rw_b', 'enabled' => '0', 'percent' => 'garbage'], 200);
-assert_eq(['enabled' => false, 'percent' => 1.5, 'currency' => 'sat', 'live' => false], $j['settings'], 'disabled, percent remembered');
+assert_eq(['enabled' => false, 'percent' => 1.5, 'currency' => 'sat', 'live' => false, 'withdrawEnabled' => false, 'withdrawLive' => false, 'withdrawMinMicro' => 0, 'reserveSats' => 0], $j['settings'], 'disabled, percent remembered');
 assert_eq(0, (int)Config::getStore('store_rw_b')['rewards_enabled'], 'persisted disabled');
 // Disable with a valid new percent stores it for the next enable.
 $j = post_json($srv, $tok, ['action' => 'save_rewards_settings', 'store_id' => 'store_rw_b', 'enabled' => '0', 'percent' => '3'], 200);
