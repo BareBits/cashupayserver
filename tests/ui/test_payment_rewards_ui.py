@@ -6,7 +6,9 @@ The store runs 5 % rewards in sats. One payer walks the whole loop:
   1. Pays a plain invoice; the page flips to the success screen, the poll
      carries the earn and the claim prompt fills in ("You are due 1,000 sats
      in rewards. ..."); claiming with a username shows the credited line.
-  2. Opens a second invoice, clicks "Apply rewards", enters the username: the
+  2. Opens a second invoice, clicks "Apply rewards" (next to "Pay with BTC
+     wallet", below the QR code), enters the username in the form that opens
+     below the row: the
      page reloads with the original struck through, the effective amount, the
      "Rewards applied" line and Remove; pays the discounted bolt11; the earn
      on the NET amount is auto-credited (credited line, no prompt).
@@ -24,6 +26,9 @@ from fixtures.lnd import LndHandle
 pytestmark = pytest.mark.ui
 
 USERNAME = "user123"
+# The "Apply rewards" button of the payment method currently shown (each
+# method's button row carries one; one row is visible at a time).
+APPLY_BTN = ".method-block:not(.hidden) .btn-row .rewards-apply-btn"
 CLAIM_COPY = (
     "Pick a username to claim them. Pick a difficult to predict username, "
     "there is no password, many people use their phone number. Unclaimed rewards disappear."
@@ -87,10 +92,20 @@ def test_rewards_earn_claim_apply_and_full_coverage(
     page.wait_for_selector("#payment-pending", state="visible")
     # Nothing to apply yet (no account), but the store runs rewards: the
     # Apply button is offered and the claim block waits hidden.
-    assert page.locator("#rewards-apply-btn").is_visible()
+    assert page.locator(APPLY_BTN).is_visible()
     assert page.locator("#rewards-apply-form").is_hidden()
     assert page.locator("#rewards-claim").is_hidden()
     assert page.locator(".amount-original").count() == 0
+    # Placement: in the visible method's button row right after "Pay with
+    # BTC wallet", and below the QR code (not above it with the amount).
+    row = page.locator(".method-block:not(.hidden) .btn-row").first
+    assert row.locator("a.btn", has_text="Pay with BTC wallet").count() == 1
+    assert row.locator(".rewards-apply-btn").count() == 1
+    assert row.locator(".btn").nth(1).get_attribute("class").endswith("rewards-apply-btn")
+    qr_box = page.locator(".method-block:not(.hidden) .qr-container").bounding_box()
+    btn_box = page.locator(APPLY_BTN).bounding_box()
+    assert btn_box["y"] >= qr_box["y"] + qr_box["height"], (qr_box, btn_box)
+    assert page.locator("#payment-pending .amount").bounding_box()["y"] < qr_box["y"]
 
     lnd_payer.pay_invoice_sync(_bolt11(inv1), timeout=30)
     _wait_success(page)
@@ -116,10 +131,20 @@ def test_rewards_earn_claim_apply_and_full_coverage(
     # ---- 2. apply to the next invoice, pay the rest, earn auto-credited ---
     inv2 = cfg.greenfield.create_invoice(cfg.store_id, amount="5000", currency="sat")
     _open(page, cfg, inv2["id"])
-    page.click("#rewards-apply-btn")
+    page.click(APPLY_BTN)
     page.wait_for_selector("#rewards-apply-form", state="visible")
-    assert page.locator("#rewards-apply-btn").is_hidden()
+    assert page.locator(".rewards-apply-btn").first.is_hidden()
     assert "Many people use their phone number." in page.locator("#rewards-apply-form .rewards-hint").inner_text()
+    # The form opens below the QR code and the button row.
+    qr_box = page.locator(".method-block:not(.hidden) .qr-container").bounding_box()
+    form_box = page.locator("#rewards-apply-form").bounding_box()
+    assert form_box["y"] >= qr_box["y"] + qr_box["height"], (qr_box, form_box)
+    # Cancel closes it and brings the button back.
+    page.click("#rewards-apply-cancel")
+    page.wait_for_selector("#rewards-apply-form", state="hidden")
+    assert page.locator(APPLY_BTN).is_visible()
+    page.click(APPLY_BTN)
+    page.wait_for_selector("#rewards-apply-form", state="visible")
     # A wrong username shows the server's text inline and keeps the form.
     page.fill("#rewards-apply-username", "nobody999")
     page.click("#rewards-apply-submit")
@@ -132,7 +157,7 @@ def test_rewards_earn_claim_apply_and_full_coverage(
     assert page.locator("#payment-pending .amount-original").inner_text() == "5000 SAT"
     assert page.locator("#payment-pending .amount-effective").inner_text() == "4000 SAT"
     assert page.locator("#rewards-applied-text").inner_text() == f"Rewards applied: −1000 SAT ({USERNAME})"
-    assert page.locator("#rewards-apply-btn").count() == 0
+    assert page.locator(".rewards-apply-btn").count() == 0
     row = _row(cfg, inv2["id"])
     assert row["amount_sats"] == 4000
     assert row["rewards_spend_state"] == "reserved"
@@ -159,7 +184,7 @@ def test_rewards_earn_claim_apply_and_full_coverage(
     # ---- 3. full coverage: settled by the apply alone ----------------------
     inv3 = cfg.greenfield.create_invoice(cfg.store_id, amount="100", currency="sat")
     _open(page, cfg, inv3["id"])
-    page.click("#rewards-apply-btn")
+    page.click(APPLY_BTN)
     page.fill("#rewards-apply-username", USERNAME.upper())  # case-insensitive
     page.click("#rewards-apply-submit")
     _wait_success(page)

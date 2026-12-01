@@ -73,8 +73,10 @@ between pollers can ever apply one twice.
 ## The payer's side
 
 On a **pending** invoice of a store with rewards enabled, the payment page
-offers **Apply rewards**. The payer types their username; their whole
-balance is applied, capped at the invoice amount:
+offers **Apply rewards** next to the "Pay with … wallet" button of every
+payment method; clicking it opens a username form below the QR code. The
+payer types their username; their whole balance is applied, capped at the
+invoice amount:
 
 - **Partial coverage** — the amount owed drops (the original amount is
   shown struck through), every QR code and payment option is re-issued for

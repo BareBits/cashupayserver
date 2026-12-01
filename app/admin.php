@@ -8589,6 +8589,9 @@ header('Cache-Control: no-cache, must-revalidate');
                                     (the store pays the Lightning fee). There is no password on
                                     rewards accounts: anyone who knows a username can withdraw its
                                     balance. The button only shows when the mint holds enough to pay.
+                                    IMPORTANT: This feature will enable a Cashu mint, cashu mints hold on
+                                    to your money and can go offline at any time, so we suggest only
+                                    storing small amounts in reserve.
                                 </p>
                                 <div id="rewards-mint-prompt" class="hidden" style="margin:0 0 0.75rem 0; padding:0.6rem 0.8rem; border-radius:8px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); font-size:0.82rem;">
                                     &#9888; Withdrawals are paid from the store&rsquo;s Cashu mint, and this store has none yet.
@@ -8608,11 +8611,9 @@ header('Cache-Control: no-cache, must-revalidate');
                                     <input type="text" class="form-input" id="rewards-reserve-sats" inputmode="numeric"
                                            placeholder="0" autocomplete="off">
                                     <p class="form-help" style="margin-top:0.5rem;">
-                                        How much to keep in the mint for withdrawals. Automatic cashout leaves this
-                                        amount in the mint, and while the mint holds less, invoices small enough to fit
-                                        the shortfall are paid into the mint before any other Lightning path.
-                                        Fees due are still paid out of it, and your own manual withdrawals may dip
-                                        into it (you are warned).
+                                        How much to keep in the mint for withdrawals. Mints may go offline at any
+                                        time and take your funds with them, so we suggest only keeping a small
+                                        amount in reserve.
                                     </p>
                                     <p class="form-help" id="rewards-reserve-line" style="margin-top:0.25rem;"></p>
                                 </div>

@@ -1563,8 +1563,26 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
             border: none;
             padding: 0;
         }
-        .rewards-apply-btn {
-            margin-top: 0;
+        /* "Apply rewards" shares the method's button row with "Pay with …":
+           compact next to it when there is room, its own full-width line on
+           narrow screens (the row wraps only for it: every other button has a
+           zero flex-basis and shrinks instead). */
+        .btn-row {
+            flex-wrap: wrap;
+        }
+        .btn-row .rewards-apply-btn {
+            flex: 0 0 auto;
+            width: auto;
+            gap: 0.35rem;
+        }
+        @media (max-width: 519px) {
+            .btn-row .rewards-apply-btn {
+                flex: 1 1 100%;
+                order: 10;
+            }
+        }
+        #rewards-apply-block {
+            margin: 1rem 0 0;
         }
         .rewards-form,
         .rewards-claim {
@@ -1826,6 +1844,19 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
             $amountLineHtml = $rewardsOriginalDisplay !== null
                 ? '<s class="amount-original">' . htmlspecialchars($rewardsOriginalDisplay) . '</s><span class="amount-effective">' . htmlspecialchars($displayAmount) . '</span>'
                 : htmlspecialchars($displayAmount);
+            // Cash back rewards: the "Apply rewards" button sits in every
+            // payment method's button row, right after its "Pay with …"
+            // button (one row is visible at a time). Clicking any of them
+            // opens the single username form below the QR code
+            // (#rewards-apply-form, after the method blocks).
+            $rewardsApplyBtnHtml = !empty($rewardsView['canApply'])
+                ? '<button type="button" class="btn btn-secondary rewards-apply-btn" data-rewards-apply aria-controls="rewards-apply-form" aria-expanded="false">'
+                    . '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">'
+                    . '<polyline points="20 12 20 22 4 22 4 12"></polyline><rect x="2" y="7" width="20" height="5"></rect>'
+                    . '<line x1="12" y1="22" x2="12" y2="7"></line>'
+                    . '<path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"></path><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"></path>'
+                    . '</svg>Apply rewards</button>'
+                : '';
             ?>
             <div id="payment-pending" class="<?= $invoice['status'] !== 'New' ? 'hidden' : '' ?>">
                 <div class="amount"><?= $amountLineHtml ?></div>
@@ -1838,22 +1869,6 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
                         <button type="button" class="rewards-remove" id="rewards-remove-btn">Remove</button>
                     </div>
                     <div class="rewards-status hidden" id="rewards-remove-status"></div>
-                </div>
-                <?php elseif (!empty($rewardsView['canApply'])): ?>
-                <!-- A balance may be applied: button opens the inline form. -->
-                <div class="rewards-block" id="rewards-apply-block">
-                    <button type="button" class="btn btn-secondary rewards-apply-btn" id="rewards-apply-btn">Apply rewards</button>
-                    <form class="rewards-form hidden" id="rewards-apply-form" novalidate>
-                        <input type="text" class="form-input" id="rewards-apply-username" name="username"
-                               placeholder="Your rewards username" autocomplete="off" inputmode="text"
-                               maxlength="64" pattern="[A-Za-z0-9]+" required>
-                        <div class="rewards-hint">Enter the username you chose when you earned rewards. Many people use their phone number.</div>
-                        <div class="btn-row">
-                            <button type="submit" class="btn" id="rewards-apply-submit">Apply</button>
-                            <button type="button" class="btn btn-secondary" id="rewards-apply-cancel">Cancel</button>
-                        </div>
-                        <div class="rewards-status hidden" id="rewards-apply-status"></div>
-                    </form>
                 </div>
                 <?php endif; ?>
 
@@ -2004,6 +2019,7 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
                             </svg>
                             Pay with BTC wallet
                         </a>
+                        <?= $rewardsApplyBtnHtml ?>
                         <button type="button" class="btn btn-secondary" data-copy="<?= htmlspecialchars($invoice['bolt11']) ?>">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -2050,6 +2066,7 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
                             </svg>
                             Pay with BTC wallet
                         </a>
+                        <?= $rewardsApplyBtnHtml ?>
                         <button type="button" class="btn btn-secondary" data-copy="<?= htmlspecialchars($bip21) ?>">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -2100,6 +2117,7 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
                             </svg>
                             Pay with ECX wallet
                         </a>
+                        <?= $rewardsApplyBtnHtml ?>
                         <button type="button" class="btn btn-secondary" data-copy="<?= htmlspecialchars($invoice['ecx_address']) ?>">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -2136,6 +2154,7 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
                         <?= htmlspecialchars(substr($cashuRequest, 0, 40) . '…') ?>
                     </div>
                     <div class="btn-row">
+                        <?= $rewardsApplyBtnHtml ?>
                         <button type="button" class="btn btn-secondary" data-copy="<?= htmlspecialchars($cashuRequest) ?>">
                             Copy Cashu Request
                         </button>
@@ -2223,6 +2242,7 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
                             <?php endif; ?>
                             <?= htmlspecialchars($wb['button']) ?>
                         </a>
+                        <?= $rewardsApplyBtnHtml ?>
                         <button type="button" class="btn btn-secondary" data-copy="<?= htmlspecialchars($wPayload) ?>">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -2245,6 +2265,25 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
                     </div>
                 </div>
                 <?php endforeach; ?>
+
+                <?php if (!empty($rewardsView['canApply'])): ?>
+                <!-- Cash back rewards: the username form every "Apply rewards"
+                     button (in the method button rows above) opens. Hidden
+                     until clicked; a successful apply reloads the page. -->
+                <div class="rewards-block" id="rewards-apply-block">
+                    <form class="rewards-form hidden" id="rewards-apply-form" novalidate>
+                        <input type="text" class="form-input" id="rewards-apply-username" name="username"
+                               placeholder="Your rewards username" autocomplete="off" inputmode="text"
+                               maxlength="64" pattern="[A-Za-z0-9]+" required>
+                        <div class="rewards-hint">Enter the username you chose when you earned rewards. Many people use their phone number.</div>
+                        <div class="btn-row">
+                            <button type="submit" class="btn" id="rewards-apply-submit">Apply</button>
+                            <button type="button" class="btn btn-secondary" id="rewards-apply-cancel">Cancel</button>
+                        </div>
+                        <div class="rewards-status hidden" id="rewards-apply-status"></div>
+                    </form>
+                </div>
+                <?php endif; ?>
 
                 <div class="invoice-details">
                     <div><span class="label">Invoice:</span><span class="invoice-id-value"><?= htmlspecialchars($invoice['id']) ?></span></div>
@@ -3212,29 +3251,34 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
             return (res.data && res.data.error) ? String(res.data.error) : fallback;
         }
 
-        // Pending screen: "Apply rewards" opens the inline username form; a
-        // successful apply or remove reloads the page, which re-renders with
-        // the new amount and QR codes (a full-coverage apply lands on the
-        // success screen — the server already settled the invoice).
+        // Pending screen: "Apply rewards" (one button per payment method's
+        // button row, next to "Pay with …") opens the username form below
+        // the QR code; a successful apply or remove reloads the page, which
+        // re-renders with the new amount and QR codes (a full-coverage apply
+        // lands on the success screen — the server already settled the
+        // invoice).
         function wireRewardsPending() {
-            const applyBtn = document.getElementById('rewards-apply-btn');
+            const applyBtns = Array.from(document.querySelectorAll('.rewards-apply-btn[data-rewards-apply]'));
             const form = document.getElementById('rewards-apply-form');
-            if (applyBtn && form) {
+            if (applyBtns.length && form) {
                 const input = document.getElementById('rewards-apply-username');
                 const submit = document.getElementById('rewards-apply-submit');
                 const cancel = document.getElementById('rewards-apply-cancel');
                 const status = document.getElementById('rewards-apply-status');
-                applyBtn.addEventListener('click', () => {
-                    applyBtn.classList.add('hidden');
-                    form.classList.remove('hidden');
+                const setOpen = (open) => {
+                    form.classList.toggle('hidden', !open);
+                    applyBtns.forEach(b => {
+                        b.classList.toggle('hidden', open);
+                        b.setAttribute('aria-expanded', open ? 'true' : 'false');
+                    });
                     rewardsSetStatus(status, '', null);
-                    try { input.focus(); } catch (e) {}
-                });
-                cancel.addEventListener('click', () => {
-                    form.classList.add('hidden');
-                    applyBtn.classList.remove('hidden');
-                    rewardsSetStatus(status, '', null);
-                });
+                };
+                applyBtns.forEach(b => b.addEventListener('click', () => {
+                    setOpen(true);
+                    try { form.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {}
+                    try { input.focus({ preventScroll: true }); } catch (e) {}
+                }));
+                cancel.addEventListener('click', () => setOpen(false));
                 form.addEventListener('submit', async (e) => {
                     e.preventDefault();
                     const username = input.value.trim();
