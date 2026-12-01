@@ -349,29 +349,27 @@ final class SetupFlow {
 
     /**
      * Settle the store's auto-cashout (threshold-melt) configuration once
-     * every rail answer is in. This cannot be decided on the Lightning screen
-     * alone: whether the mint balance is swept over Lightning or via a
-     * submarine swap depends on the swaps and mints answers that come after.
+     * every rail answer is in (it is called at the end of the rail screens
+     * so a Back through the Lightning screen cannot leave it stale).
      *
      * The rules, in priority order:
      *   1. Any Lightning destination (LNURL address, NWC connection, or CLINK
-     *      noffer) → sweep over Lightning. Cheapest and fastest, so it wins
-     *      when available.
-     *   2. Otherwise, a mint plus swaps plus an xpub → sweep via submarine
-     *      swap to the on-chain wallet. This is the case the mints screen
-     *      promises: "funds are automatically withdrawn to your on-chain
-     *      wallet when a sufficient amount has accumulated".
-     *   3. Otherwise there is nowhere to sweep to, so auto-cashout stays off.
+     *      noffer) → sweep over Lightning.
+     *   2. Otherwise there is nowhere to sweep to, so auto-cashout stays off.
+     *
+     * The on-chain sweep (a submarine swap to the store's xpub) is never
+     * chosen: no swap provider is registered since Zeus and Boltz suspended
+     * service in August 2026 (see swap/factory.php), and admin.php's
+     * save_auto_melt refuses that mode for the same reason.
      *
      * Writes go through Database::update because the auto_melt_* columns are
      * intentionally outside Config::updateStore's allowlist — the same path
      * admin.php's save_auto_melt handler uses.
      *
-     * @return 'lightning'|'swap'|'off' What was configured, for logging/tests.
+     * @return 'lightning'|'off' What was configured, for logging/tests.
      */
     public static function resolveAutoCashout(string $storeId): string {
         require_once __DIR__ . '/store_ln_addresses.php';
-        require_once __DIR__ . '/swap/config.php';
         require_once __DIR__ . '/swap/auto_melt.php';
 
         $store = Database::fetchOne(
@@ -383,29 +381,13 @@ final class SetupFlow {
         }
 
         $hasLightning = StoreLnAddresses::addressesForStore($storeId) !== [];
-        $hasMint = !empty($store['mint_url']) && !empty($store['seed_phrase']);
-        // isEnabledForStore already requires an xpub, and SwapAutoMelt::modeForStore
-        // re-checks that the address mode is xpub before it will pick 'swap'.
-        $canSwap = $hasMint && SwapsConfig::isEnabledForStore($storeId)
-            && self::onchainState($storeId)['hasXpub'];
 
-        if ($hasLightning) {
-            $enabled = 1;
-            $useSwap = SwapAutoMelt::FORCE_LIGHTNING;
-            $result = 'lightning';
-        } elseif ($canSwap) {
-            $enabled = 1;
-            $useSwap = SwapAutoMelt::FORCE_SWAP;
-            $result = 'swap';
-        } else {
-            $enabled = 0;
-            $useSwap = SwapAutoMelt::FORCE_LIGHTNING;
-            $result = 'off';
-        }
+        $enabled = $hasLightning ? 1 : 0;
+        $result = $hasLightning ? 'lightning' : 'off';
 
         Database::update('stores', [
             'auto_melt_enabled' => $enabled,
-            'auto_melt_use_swap' => $useSwap,
+            'auto_melt_use_swap' => SwapAutoMelt::FORCE_LIGHTNING,
         ], 'id = ?', [$storeId]);
 
         return $result;
@@ -431,10 +413,9 @@ final class SetupFlow {
     }
 
     /**
-     * Does this store have somewhere on-chain to send money? Drives whether
-     * submarine swaps can be enabled (swaps derive a fresh address per swap,
-     * so they need an xpub — a single reused address will not do). The
-     * zeroconf screen gates on zeroConfApplicable() instead, which also
+     * Does this store have somewhere on-chain to send money, and is it an
+     * xpub (fresh address per payment) rather than a single reused address?
+     * The zeroconf screen gates on zeroConfApplicable() instead, which also
      * counts Strike on-chain minting as a receive source.
      *
      * @return array{configured: bool, hasXpub: bool}

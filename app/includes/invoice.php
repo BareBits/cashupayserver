@@ -1616,11 +1616,22 @@ class Invoice {
      * cheapest-first, when the cheapest is too expensive they all are, so this
      * method returns null and Invoice::create falls through to the mint path.
      */
+    /** Attempt-log reason recorded when the swap rail has no provider to try. */
+    public const NO_PROVIDERS_REASON = 'no submarine swap providers are available';
+
     private static function trySwapCreate(string $storeId, array $store, int $targetSats,
                                           ?array &$failureReasons = null,
                                           float $maxFeePct = 0.0, int $maxFeeSats = 0): ?array {
         if ($failureReasons === null) $failureReasons = [];
         if ($targetSats <= 0) return null;
+        // No provider registered at all (the stock install since Zeus and
+        // Boltz suspended service in August 2026): fail immediately with one
+        // attempt row and no network round-trip, environment probe or quote
+        // fetch. The caller's strict / mint / on-chain handling is unchanged.
+        if (!SwapProviderFactory::hasProviders()) {
+            $failureReasons[] = self::NO_PROVIDERS_REASON;
+            return null;
+        }
         // Swap claim keys and lockup verification are EC/Taproot math, which
         // needs GMP. On a host without it, bail before any provider round-trip
         // so the invoice falls straight through to the mint rail instead of

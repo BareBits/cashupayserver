@@ -141,7 +141,7 @@ function barebits_install_preflight(): array {
         'PDO SQLite extension' => ['ok' => extension_loaded('pdo_sqlite'), 'detail' => ''],
         'GMP or BCMath extension' => [
             'ok' => extension_loaded('gmp') || extension_loaded('bcmath'),
-            'detail' => extension_loaded('gmp') ? '' : 'BCMath works; GMP is much faster and required for on-chain xpub wallets and swaps.',
+            'detail' => extension_loaded('gmp') ? '' : 'BCMath works; GMP is much faster and required for on-chain xpub wallets.',
         ],
         'Writable install location' => [
             'ok' => !isset($target['error']),

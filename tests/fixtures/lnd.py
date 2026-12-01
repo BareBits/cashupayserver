@@ -166,7 +166,7 @@ def start_lnd(workdir: Path, name: str, bitcoind: BitcoindHandle,
               *, rpc_user: str = "regtest", rpc_pass: str = "regtest") -> LndHandle:
     """Spawn an LND configured against `bitcoind`. `rpc_user`/`rpc_pass`
     default to the standard fixture creds; pass overrides to point LND at
-    a bitcoind with different auth (e.g. Boltz's cookie-auth bitcoind:
+    a bitcoind with different auth (e.g. a cookie-auth bitcoind:
     rpc_user=`__cookie__`, rpc_pass=`<cookie value>`)."""
     exes = binaries.ensure(binaries.LND)
     lnd_exe = exes["lnd"]

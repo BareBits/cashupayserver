@@ -19,7 +19,13 @@
  *   stores.swaps_provider_order           — JSON array of lowercase provider
  *                                           names in preference order; first
  *                                           reachable one wins. NULL → the
- *                                           built-in default ["zeus","boltz"].
+ *                                           built-in default order, which is
+ *                                           EMPTY while no provider is
+ *                                           registered (SwapProviderFactory).
+ *                                           Names that are no longer
+ *                                           registered (e.g. "zeus"/"boltz"
+ *                                           from before August 2026) are
+ *                                           skipped by the factory.
  *   stores.swaps_auto_select_cheapest     — 0/1; NULL → on. When on, fetch
  *                                           quotes from every enabled provider
  *                                           in parallel and pick the cheapest
@@ -40,8 +46,6 @@
  *
  * Config-file constants (deployment-level, not UI settings):
  *   CASHUPAY_SWAPS_FEE_FALLBACK_MAX_PCT / _MAX_SATS — fee-fallback defaults.
- *   swaps_boltz_regtest_url config key — required for the boltz provider on
- *   regtest networks (dev/test knob, no UI).
  */
 
 require_once __DIR__ . '/../config.php';
@@ -53,7 +57,12 @@ final class SwapsConfig {
     public const FORCE_OFF = 0;
     public const FORCE_ON = 1;
 
-    public const DEFAULT_PROVIDER_ORDER = ['zeus', 'boltz'];
+    /**
+     * Built-in provider preference order. Empty: no public swap provider is
+     * registered (see SwapProviderFactory). Add the name of a new provider
+     * here when one is registered.
+     */
+    public const DEFAULT_PROVIDER_ORDER = [];
     public const DEFAULT_AUTO_SELECT_THRESHOLD_PCT = 10;
 
     /**

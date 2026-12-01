@@ -225,7 +225,19 @@ final class SwapPoller {
     private static function processRow(array $row, SwapSettlementContext $ctx): void {
         $provider = SwapProviderFactory::byName($row['provider']);
         if (!$provider) {
-            throw new RuntimeException("Unknown provider in DB row: {$row['provider']}");
+            // The provider this row was created with is no longer registered
+            // (Zeus and Boltz were removed after both suspended service in
+            // August 2026). Nothing can ever poll, claim or cancel it again,
+            // so finish the row instead of throwing on every cron tick: the
+            // customer's Lightning payment, if it was ever made, is refunded
+            // by the HTLC timeout on the provider's side regardless.
+            self::transitionToInvalid(
+                $row,
+                'transaction.failed',
+                "swap provider no longer available: {$row['provider']}",
+                $ctx
+            );
+            return;
         }
         $status = $provider->getSwapStatus($row['network'], $row['swap_id_external']);
         if ($status === null) {

@@ -83,8 +83,9 @@ def test_setup_wizard_completes_in_browser(
     page.wait_for_selector("button:has-text('Enable zero-conf')")
     page.click("button:has-text('Enable zero-conf')")
 
-    # No swaps screen: zero-conf goes straight to mints (swaps are switched
-    # on behind the scenes because the store has an xpub — asserted below).
+    # No swaps screen: zero-conf goes straight to mints (the swaps flag is
+    # written off behind the scenes — no provider is registered; asserted
+    # below).
     # mints: skip auto-discovery (no Nostr relays reachable from the test
     # sandbox) and enter the two local mints by hand.
     page.wait_for_selector("h2:has-text('Cashu mints')")
@@ -131,8 +132,8 @@ def test_setup_wizard_completes_in_browser(
     assert _config_value(payserver, "auto_update_enabled") == "true", (
         "enabling automatic updates on the wizard must persist the opt-in"
     )
-    # Swaps are store-only: the xpub default must write the store flag
-    # (asserted below) without flipping any site-wide config key.
+    # Swaps are store-only: the wizard writes the store flag (asserted
+    # below) without flipping any site-wide config key.
     assert _config_value(payserver, "swaps_enabled") is None, (
         "the wizard must not write the retired site-wide swaps_enabled key"
     )
@@ -146,7 +147,7 @@ def test_setup_wizard_completes_in_browser(
     assert row["onchain_network"] == "mainnet"
     assert row["onchain_address_type"] == "P2WPKH"
     assert row["onchain_min_confs"] == 0, "zero-conf was chosen"
-    assert row["swaps_enabled"] == 1, "an xpub store gets swaps on by default"
+    assert row["swaps_enabled"] == 0, "swaps stay off: no swap provider is registered"
     assert row["mint_url"].rstrip("/") == mint.url.rstrip("/")
     assert row["mint_unit"] == "sat"
     assert row["seed_phrase"], "a seed should have been generated for the mint wallet"

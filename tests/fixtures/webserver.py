@@ -17,8 +17,8 @@ Container invariants that keep every existing test working unchanged:
     dirs live under app/.tmp inside the served tree, so DOCUMENT_ROOT, realpath
     checks (Database::isDataDirOutsideWebroot) and URLs match php -S exactly.
 
-Docker is invoked as `sudo -n docker`, the suite's house style (see
-tests/fixtures/boltz_regtest.py). When the backend needs docker and it is not
+Docker is invoked as `sudo -n docker`, the suite's house style. When the
+backend needs docker and it is not
 available, tests are skipped at collection time by tests/conftest.py; direct
 callers get a RuntimeError from here as a backstop.
 """
@@ -90,8 +90,7 @@ _docker_probed = False
 
 
 def docker_unavailable_reason() -> str | None:
-    """None when `sudo -n docker` works; otherwise a human-readable reason.
-    Mirrors tests/fixtures/boltz_regtest.py's probe."""
+    """None when `sudo -n docker` works; otherwise a human-readable reason."""
     global _docker_reason, _docker_probed
     if _docker_probed:
         return _docker_reason

@@ -28,7 +28,7 @@ Config::set('onchain_payments_enabled', false);
 Config::set('auto_melt_use_swap_default', true);
 Config::set('swaps_auto_select_cheapest', false);
 Config::set('swaps_auto_select_threshold_pct', 55);
-Config::set('swaps_provider_order', ['boltz']);
+Config::set('swaps_provider_order', ['mock_a']);
 Config::set('swaps_minimum_target_sats', 99999);
 
 // ---- Swaps enable: store flag AND xpub; legacy -1 → off --------------------
@@ -48,17 +48,32 @@ catch (InvalidArgumentException $e) { $threw = true; }
 assert_true($threw, 'legacy inherit sentinel rejected on write');
 
 // ---- Provider prefs: per-store with built-in defaults ----------------------
+// No public provider ships any more (Zeus and Boltz both suspended service in
+// August 2026), so the built-in default order is empty and the stock
+// registry knows no names at all.
 
+assert_eq([], SwapsConfig::DEFAULT_PROVIDER_ORDER, 'built-in provider order is empty');
+assert_eq([], SwapProviderFactory::knownProviderNames(), 'stock registry is empty');
+assert_false(SwapProviderFactory::hasProviders(), 'stock install has no swap provider');
 assert_eq(SwapsConfig::DEFAULT_PROVIDER_ORDER, SwapsConfig::providerOrderForStore('store_x'),
     'NULL column → default provider order');
 assert_eq(SwapsConfig::DEFAULT_PROVIDER_ORDER, SwapsConfig::providerOrderForStore(null),
     'null storeId → default provider order');
-SwapsConfig::setStoreProviderOrder('store_x', ['Boltz', 'zeus']);
-assert_eq(['boltz', 'zeus'], SwapsConfig::providerOrderForStore('store_x'),
+SwapsConfig::setStoreProviderOrder('store_x', ['Mock_A', 'mock_b']);
+assert_eq(['mock_a', 'mock_b'], SwapsConfig::providerOrderForStore('store_x'),
     'store order persisted, lowercased');
 SwapsConfig::setStoreProviderOrder('store_x', []);
 assert_eq(SwapsConfig::DEFAULT_PROVIDER_ORDER, SwapsConfig::providerOrderForStore('store_x'),
     'empty list resets to default');
+// A stored order naming providers that are no longer registered (every
+// pre-August-2026 store: ["zeus","boltz"]) builds nothing — no exception,
+// no stray instance.
+SwapsConfig::setStoreProviderOrder('store_x', ['zeus', 'boltz']);
+assert_eq(['zeus', 'boltz'], SwapsConfig::providerOrderForStore('store_x'), 'legacy names are kept verbatim');
+assert_eq([], SwapProviderFactory::orderedForStore('store_x'), 'unregistered legacy names are skipped');
+assert_null(SwapProviderFactory::byName('zeus'), 'zeus is no longer a known provider');
+assert_null(SwapProviderFactory::byName('boltz'), 'boltz is no longer a known provider');
+assert_eq([], SwapProviderFactory::orderedForStore(null), 'null storeId → empty default order in factory');
 
 assert_true(SwapsConfig::autoSelectCheapestForStore('store_x'), 'auto-select defaults on (stale site key ignored)');
 SwapsConfig::setStoreAutoSelectCheapest('store_x', false);
@@ -77,12 +92,27 @@ assert_eq(12345, SwapsConfig::minimumTargetSatsForStore('store_x'), 'min target 
 SwapsConfig::setStoreMinimumTargetSats('store_x', null);
 assert_null(SwapsConfig::minimumTargetSatsForStore('store_x'), 'min target cleared');
 
-// The factory consumes the per-store order.
-SwapsConfig::setStoreProviderOrder('store_x', ['boltz']);
+// The factory consumes the per-store order (registry injected: the stock one
+// is empty).
+final class StoreOnlyMockProvider implements SwapProvider {
+    public function __construct(private string $name) {}
+    public function getName(): string { return $this->name; }
+    public function isReachable(string $network): bool { return true; }
+    public function getReversePairInfo(string $network): SwapPairInfo { throw new RuntimeException('unused'); }
+    public function createReverseSwap(string $network, int $onchainAmountSats, string $claimPublicKeyHex, string $preimageHashHex): SwapCreateResult { throw new RuntimeException('unused'); }
+    public function getSwapStatus(string $network, string $swapId): ?SwapStatus { return null; }
+    public function broadcastTx(string $network, string $rawTxHex): string { throw new RuntimeException('unused'); }
+    public function cancelInvoice(string $network, string $swapId): void {}
+}
+SwapProviderFactory::setRegistry(['mock_a' => new StoreOnlyMockProvider('mock_a'), 'mock_b' => new StoreOnlyMockProvider('mock_b')]);
+assert_true(SwapProviderFactory::hasProviders(), 'an injected registry counts as providers');
+SwapsConfig::setStoreProviderOrder('store_x', ['mock_b']);
 $ordered = SwapProviderFactory::orderedForStore('store_x');
 assert_eq(1, count($ordered), 'factory honours store order');
-assert_eq('boltz', $ordered[0]->getName(), 'factory picked the store-configured provider');
-assert_eq(2, count(SwapProviderFactory::orderedForStore(null)), 'null storeId → default order in factory');
+assert_eq('mock_b', $ordered[0]->getName(), 'factory picked the store-configured provider');
+assert_eq([], SwapProviderFactory::orderedForStore(null), 'null storeId → the (empty) built-in order, even with a registry');
+SwapProviderFactory::setRegistry(null);
+assert_false(SwapProviderFactory::hasProviders(), 'reset → stock empty registry again');
 
 // ---- On-chain offer: default ON, legacy -1 → on ----------------------------
 

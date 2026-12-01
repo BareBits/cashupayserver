@@ -88,14 +88,28 @@ def test_store_swaps_card_controls(shared_configured: ConfiguredPayserver, page)
     assert page.locator("#store-swaps-site-default").count() == 0
     assert page.locator("#store-swaps-strict-effective").count() == 0
 
-    # New provider / auto-select controls are present; the provider list is
-    # populated from dashboardData.swaps.knownProviders.
+    # No swap provider is registered (Zeus and Boltz suspended service in
+    # August 2026): the provider list is empty and, with the auto-select and
+    # minimum-target controls, hidden behind the "no providers" notice; the
+    # enable toggle is locked. The controls still exist in the DOM so they
+    # come back the moment a provider is registered.
     assert page.locator(
         "#store-swaps-provider-checkboxes input[type=checkbox]"
-    ).count() >= 1
+    ).count() == 0
+    assert page.locator("#store-swaps-no-providers").is_visible()
+    assert "no submarine swap providers are currently operating" in \
+        page.locator("#store-swaps-no-providers").inner_text().lower()
+    assert page.locator("#store-swaps-provider-settings").is_hidden()
     for selector in ("#store-swaps-auto-select", "#store-swaps-auto-threshold",
                      "#store-swaps-min-sats"):
         assert page.locator(selector).count() == 1, selector
+    assert page.locator("#store-swaps-enabled").is_disabled()
+    # The red "switched on but no provider" warning is for stores that still
+    # have the flag on; this one is off.
+    assert page.locator("#store-swaps-dead-rail-warning").is_hidden()
+    # The fee-fallback and strict controls are unaffected.
+    assert page.locator("#store-swaps-fee-pct").is_visible()
+    assert page.locator("#store-swaps-strict").is_visible()
 
     # Strict select is a plain on/off pair (no "-1"/inherit).
     strict_values = page.eval_on_selector_all(
@@ -104,20 +118,41 @@ def test_store_swaps_card_controls(shared_configured: ConfiguredPayserver, page)
     assert strict_values == ["0", "1"], strict_values
 
 
-def test_enable_without_xpub_is_blocked(shared_configured: ConfiguredPayserver, page) -> None:
-    """The wizard-walked store has no on-chain xpub (the add_store wizard
-    skips it and forces swaps off), so turning swaps on is refused
-    client-side with an inline error and nothing is saved."""
+def test_enable_is_blocked_without_providers(shared_configured: ConfiguredPayserver, page) -> None:
+    """Turning swaps on is refused client-side with an inline error — no swap
+    provider is registered, which is checked before the xpub requirement —
+    and nothing is saved."""
     configured = shared_configured
     _open_store_swaps_card(page, configured)
     assert _store_swaps_row(configured)[0] == 0, "wizard turned swaps off"
 
-    # The toggle's <input> is CSS-hidden, so set it directly.
+    # The toggle's <input> is CSS-hidden (and disabled), so set it directly.
     page.evaluate("() => { document.getElementById('store-swaps-enabled').checked = true; }")
     page.click("#btn-save-store-swaps")
     page.wait_for_selector("#store-swaps-error:not(.hidden)")
-    assert "xpub" in page.locator("#store-swaps-error").inner_text()
+    assert "no swap providers" in page.locator("#store-swaps-error").inner_text().lower()
     assert _store_swaps_row(configured)[0] == 0, "blocked save must not persist"
+
+
+def test_onchain_cashout_mode_is_unavailable(shared_configured: ConfiguredPayserver, page) -> None:
+    """The Cashu auto-cashout card's On-chain column (a sweep through a
+    submarine swap) is marked unavailable and refuses selection while no swap
+    provider is registered; the hidden mode input stays on Lightning."""
+    _open_store_swaps_card(page, shared_configured)
+    # The column selector lives in the default-collapsed Cashu section of the
+    # Lightning payments card; expand it so visibility checks are meaningful.
+    page.evaluate("document.getElementById('ln-section-cashu').classList.remove('collapsed')")
+    page.wait_for_selector("#aw-store-onchain-col", state="visible")
+    col = page.locator("#aw-store-onchain-col")
+    assert col.get_attribute("aria-disabled") == "true"
+    assert col.get_attribute("data-unavailable") == "1"
+    assert page.locator("#aw-store-onchain-unavailable").is_visible()
+    assert page.evaluate("() => document.getElementById('auto-melt-mode-override').value") == "0"
+    page.evaluate("() => document.getElementById('aw-store-onchain-col').click()")
+    page.wait_for_selector("#aw-store-error:not(.hidden)")
+    assert "no submarine swap providers" in page.locator("#aw-store-error").inner_text().lower()
+    assert page.evaluate("() => document.getElementById('auto-melt-mode-override').value") == "0", \
+        "a refused pick must not move the mode"
 
 
 def test_store_fee_fallback_round_trip(shared_configured: ConfiguredPayserver, page) -> None:

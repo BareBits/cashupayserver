@@ -2,27 +2,33 @@
 /**
  * Factory: build SwapProvider instances in the configured preference order.
  *
+ * The registry is EMPTY: every public submarine-swap service this server
+ * integrated with (Zeus, Boltz) suspended operations in August 2026, so no
+ * provider is shipped. The swap rail, its settings and its settlement code
+ * stay in place so a future provider can be added; until then the rail
+ * fails immediately wherever it is reached (Invoice::create records one
+ * "no swap providers available" attempt, SwapAutoMelt skips the sweep, the
+ * admin card shows a notice and refuses to turn swaps on).
+ *
  * Adding a new provider means:
  *   1. Implement SwapProvider (typically by extending BoltzLikeProvider).
- *   2. Add the name → class entry to {@see REGISTRY} below.
- *   3. The per-store swaps_provider_order can now include the new name.
+ *   2. require it here and add the name → class entry to DEFAULT_REGISTRY.
+ *   3. Put the name into SwapsConfig::DEFAULT_PROVIDER_ORDER.
+ *   The per-store swaps_provider_order can then include the new name, and
+ *   every "no providers" gate (keyed on knownProviderNames() being empty)
+ *   lifts on its own.
  */
 
 require_once __DIR__ . '/provider.php';
-require_once __DIR__ . '/zeus_provider.php';
-require_once __DIR__ . '/boltz_provider.php';
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/quote_fetcher.php';
 
 final class SwapProviderFactory {
     /**
-     * Default registry. Tests may override via {@see setRegistry()} to inject
-     * mock providers; pass `null` to reset.
+     * Default registry: empty (see the file header). Tests override via
+     * {@see setRegistry()} to inject mock providers; pass `null` to reset.
      */
-    private const DEFAULT_REGISTRY = [
-        'zeus'  => ZeusSwapProvider::class,
-        'boltz' => BoltzSwapProvider::class,
-    ];
+    private const DEFAULT_REGISTRY = [];
     private static ?array $registryOverride = null;
 
     /**
@@ -73,6 +79,15 @@ final class SwapProviderFactory {
      */
     public static function knownProviderNames(): array {
         return array_keys(self::registry());
+    }
+
+    /**
+     * Whether any swap provider is registered at all. False on a stock
+     * install (see the file header); the admin UI, the auto-cashout mode
+     * gate and Invoice::create's fail-fast attempt row all key off this.
+     */
+    public static function hasProviders(): bool {
+        return self::registry() !== [];
     }
 
     /**

@@ -1235,9 +1235,12 @@ HTACCESS;
             $pdo->exec("ALTER TABLE notification_queue ADD COLUMN failed_at INTEGER DEFAULT NULL");
         }
 
-        // Submarine swaps (LN→on-chain via Boltz/Zeus). Replaces the cashu
-        // mint in the LN invoice flow with a non-custodial swap that settles
-        // directly to the merchant's xpub. All swap settings are per-store;
+        // Submarine swaps (LN→on-chain via a third-party swap provider).
+        // Replaces the cashu mint in the LN invoice flow with a non-custodial
+        // swap that settles directly to the merchant's xpub. No provider is
+        // registered since Zeus and Boltz suspended service in August 2026
+        // (see swap/factory.php); the schema stays for a future provider and
+        // for the historical rows. All swap settings are per-store;
         // the historical -1 default meant "inherit the (removed) site-wide
         // default" and now resolves to each setting's built-in default.
         if (!self::columnExists($pdo, 'stores', 'swaps_enabled')) {
@@ -1264,9 +1267,9 @@ HTACCESS;
             $pdo->exec("ALTER TABLE stores ADD COLUMN strict_no_mint_fallback INTEGER NOT NULL DEFAULT -1");
         }
         // Per-store swap-provider preferences (formerly site-wide config
-        // keys). NULL = the built-in default for each: provider order
-        // ["zeus","boltz"], auto-select-cheapest on, threshold 10%, no local
-        // minimum-target floor.
+        // keys). NULL = the built-in default for each: the built-in provider
+        // order (SwapsConfig::DEFAULT_PROVIDER_ORDER), auto-select-cheapest
+        // on, threshold 10%, no local minimum-target floor.
         if (!self::columnExists($pdo, 'stores', 'swaps_provider_order')) {
             // JSON array of lowercase provider names in preference order.
             $pdo->exec("ALTER TABLE stores ADD COLUMN swaps_provider_order TEXT DEFAULT NULL");
@@ -2261,6 +2264,15 @@ HTACCESS;
         // state nothing reclaims automatically.
         self::migrateExportedProofs($pdo);
 
+        // One-off: every registered submarine-swap provider was removed in
+        // November 2026 (Zeus and Boltz both suspended service that August).
+        // A store whose Cashu auto-cashout was set to sweep via a swap would
+        // never sweep again, so it is moved to the Lightning mode once; the
+        // admin refuses to re-select swap mode while no provider is
+        // registered. A config marker makes this run exactly once, so a
+        // future provider does not see the flip repeat on every boot.
+        self::migrateSwapCashoutMode($pdo);
+
         // eCash (ECX) pay-to-address rail — see includes/onchain/chain.php and
         // includes/ecx/. A second chain-watched rail alongside Bitcoin
         // on-chain: ECX is a 2026 hard fork of Bitcoin whose addresses and
@@ -2639,6 +2651,32 @@ HTACCESS;
                 $update->execute([$secret]);
             }
         }
+    }
+
+    /** Config marker written by migrateSwapCashoutMode (unix time of the run). */
+    public const SWAP_CASHOUT_MODE_RESET_KEY = 'swap_cashout_mode_reset_at';
+
+    /**
+     * Move every store on the swap auto-cashout mode (auto_melt_use_swap = 1,
+     * SwapAutoMelt::FORCE_SWAP) to the Lightning mode (0) once — see
+     * runMigrations. Idempotent via the config marker; a second run is a
+     * no-op even if a store is later put back on swap mode on purpose.
+     */
+    private static function migrateSwapCashoutMode(\PDO $pdo): void {
+        if (!self::tableExists($pdo, 'config') || !self::tableExists($pdo, 'stores')
+                || !self::columnExists($pdo, 'stores', 'auto_melt_use_swap')) {
+            return;
+        }
+        $seen = $pdo->prepare("SELECT 1 FROM config WHERE key = ?");
+        $seen->execute([self::SWAP_CASHOUT_MODE_RESET_KEY]);
+        if ($seen->fetchColumn() !== false) {
+            return;
+        }
+        $pdo->exec("UPDATE stores SET auto_melt_use_swap = 0 WHERE auto_melt_use_swap = 1");
+        $now = time();
+        $pdo->prepare(
+            "INSERT OR IGNORE INTO config (key, value, created_at, updated_at) VALUES (?, ?, ?, ?)"
+        )->execute([self::SWAP_CASHOUT_MODE_RESET_KEY, json_encode($now), $now, $now]);
     }
 
     private static function columnExists(\PDO $pdo, string $table, string $column): bool {

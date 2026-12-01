@@ -148,7 +148,7 @@ def test_strike_type_replaces_onchain_and_lightning_and_skips_mints(
     assert row["onchain_min_confs"] == 1
     assert row["strict_no_mint_fallback"] == 1, "the Strike type pins mints off"
     assert not row["mint_url"] and not row["seed_phrase"]
-    assert row["swaps_enabled"] == 0, "no xpub, so no swaps"
+    assert row["swaps_enabled"] == 0, "swaps are always written off (no provider is registered)"
     assert row["auto_melt_enabled"] == 1, "a Strike rail is a Lightning destination for the sweep"
     assert _config(payserver, "setup_complete") is True
     assert _config(payserver, "setup_install_type") == "strike"

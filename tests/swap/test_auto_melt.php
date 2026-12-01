@@ -4,7 +4,7 @@
  *
  * Exercises threshold math, mode resolution, and the quote-history
  * rate-limiter. Does NOT drive an actual swap through to settlement —
- * that's covered by the regtest harness in tests/swap_e2e.py.
+ * that used to be covered by the (removed) Boltz regtest Docker harness.
  *
  * Uses plain SwapProvider mocks (not BoltzLikeProvider) so the parallel
  * quote fetcher falls through to its sequential path and we avoid wiring
