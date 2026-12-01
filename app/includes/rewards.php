@@ -65,6 +65,11 @@ class Rewards {
     public const KIND_RELEASE = 'release';
     public const KIND_REVERSE = 'reverse';
     public const KIND_CONVERT = 'convert';
+    /** Withdrawal to the payer's own Lightning wallet (see RewardsWithdraw) and its undo. */
+    public const KIND_WITHDRAW = 'withdraw';
+    public const KIND_WITHDRAW_REFUND = 'withdraw_refund';
+    /** Operator bounds for the withdrawal settings. */
+    public const RESERVE_MAX_SATS = 2100000000000000;
 
     public const SPEND_RESERVED = 'reserved';
     public const SPEND_COMMITTED = 'committed';
@@ -159,6 +164,93 @@ class Rewards {
             $updates['rewards_currency'] = self::normalizeCurrency(Config::getStoreDefaultCurrency($storeId));
         }
         Database::update('stores', $updates, 'id = ?', [$storeId]);
+    }
+
+    /**
+     * Withdrawal settings from a stores row (see RewardsWithdraw). Tolerates
+     * rows read before the migration ran (feature off). `reserveSats` is the
+     * stored figure; whether it applies (withdrawals on) is RewardsWithdraw's
+     * business — the reserve is tied to the withdrawal switch (operator
+     * decision), so callers use RewardsWithdraw::reserveSats().
+     *
+     * @return array{enabled:bool, minMicro:int, reserveSats:int}
+     */
+    public static function withdrawSettingsFromRow(?array $store): array {
+        return [
+            'enabled' => !empty($store['rewards_withdraw_enabled']),
+            'minMicro' => max(0, (int)($store['rewards_withdraw_min_micro'] ?? 0)),
+            'reserveSats' => max(0, (int)($store['rewards_reserve_sats'] ?? 0)),
+        ];
+    }
+
+    /**
+     * Parse the operator's minimum-withdrawal input (an amount in the rewards
+     * currency: whole sats on a sat store, up to two decimals on a fiat one).
+     * Blank / 0 = no minimum. Throws InvalidArgumentException.
+     */
+    public static function parseWithdrawMin($raw, string $currency): int {
+        $txt = trim((string)$raw);
+        if ($txt === '') {
+            return 0;
+        }
+        if (!is_numeric($txt) || stripos($txt, 'e') !== false || $txt[0] === '-') {
+            throw new InvalidArgumentException('Minimum withdrawal must be a number');
+        }
+        $cur = self::normalizeCurrency($currency);
+        if ($cur === 'sat') {
+            if (!preg_match('/^\d+$/', $txt)) {
+                throw new InvalidArgumentException('Minimum withdrawal must be a whole number of sats');
+            }
+        } elseif (!preg_match('/^\d+(\.\d{1,2})?$/', $txt)) {
+            throw new InvalidArgumentException('Minimum withdrawal may have at most 2 decimal places');
+        }
+        if (bccomp($txt, '1000000000000', 2) > 0) {
+            throw new InvalidArgumentException('Minimum withdrawal is too large');
+        }
+        return self::toMicro($txt);
+    }
+
+    /**
+     * Parse the operator's mint-reserve input: whole sats, blank / 0 = none.
+     * Throws InvalidArgumentException.
+     */
+    public static function parseReserveSats($raw): int {
+        $txt = trim((string)$raw);
+        if ($txt === '') {
+            return 0;
+        }
+        if (!preg_match('/^\d+$/', $txt)) {
+            throw new InvalidArgumentException('Mint reserve must be a whole number of sats');
+        }
+        if (strlen($txt) > 16 || (int)$txt > self::RESERVE_MAX_SATS) {
+            throw new InvalidArgumentException('Mint reserve is too large');
+        }
+        return (int)$txt;
+    }
+
+    /**
+     * Persist the withdrawal settings. Enabling requires rewards to be live
+     * for the store; the mint requirement is enforced by the caller
+     * (RewardsWithdraw::assertStoreCanEnable) so the UI can route the
+     * operator to the mint set-up. Direct UPDATE on purpose (the
+     * Config::updateStore allowlist stays tight).
+     */
+    public static function setWithdrawSettings(string $storeId, bool $enabled, int $minMicro, int $reserveSats): void {
+        $store = Config::getStore($storeId);
+        if (!$store) {
+            throw new InvalidArgumentException('Store not found');
+        }
+        if ($enabled && !self::isEnabled($store)) {
+            throw new InvalidArgumentException('Enable rewards before enabling withdrawals');
+        }
+        if ($minMicro < 0 || $reserveSats < 0) {
+            throw new InvalidArgumentException('Withdrawal settings must not be negative');
+        }
+        Database::update('stores', [
+            'rewards_withdraw_enabled' => $enabled ? 1 : 0,
+            'rewards_withdraw_min_micro' => $minMicro,
+            'rewards_reserve_sats' => $reserveSats,
+        ], 'id = ?', [$storeId]);
     }
 
     /** 'sat' for sats, upper-cased code otherwise. */
@@ -461,7 +553,8 @@ class Rewards {
                     COALESCE(SUM(balance_micro), 0) AS balance_micro,
                     COALESCE(SUM(reserved_micro), 0) AS reserved_micro,
                     COALESCE(SUM(earned_micro), 0) AS earned_micro,
-                    COALESCE(SUM(spent_micro), 0) AS spent_micro
+                    COALESCE(SUM(spent_micro), 0) AS spent_micro,
+                    COALESCE(SUM(withdrawn_micro), 0) AS withdrawn_micro
                FROM rewards_accounts WHERE store_id = ?",
             [$storeId]
         ) ?? [];
@@ -471,6 +564,7 @@ class Rewards {
             'reservedMicro' => (int)($r['reserved_micro'] ?? 0),
             'earnedMicro' => (int)($r['earned_micro'] ?? 0),
             'spentMicro' => (int)($r['spent_micro'] ?? 0),
+            'withdrawnMicro' => (int)($r['withdrawn_micro'] ?? 0),
         ];
     }
 
@@ -604,6 +698,52 @@ class Rewards {
                 'sql' => "UPDATE rewards_accounts SET balance_micro = balance_micro - ?, earned_micro = MAX(0, earned_micro - ?),
                           updated_at = ?, last_activity_at = ? WHERE id = ?",
                 'params' => [$take, $earned, time(), time(), $acct['id']],
+            ];
+        });
+    }
+
+    /**
+     * Take $micro off an account's spendable balance for a withdrawal to the
+     * payer's own wallet (RewardsWithdraw). Keyed on the withdrawal id (the
+     * ledger note), not an invoice: several withdrawals may follow one paid
+     * invoice, and the UNIQUE (invoice_id, kind) index ignores NULL invoice
+     * ids. False when the balance is short — the guard is the only thing
+     * standing between two racing requests and a double payout, so callers
+     * never pre-check and skip it.
+     */
+    public static function debitWithdrawal(string $accountId, string $withdrawalId, int $micro, string $currency): bool {
+        if ($micro <= 0) {
+            return false;
+        }
+        return self::move($accountId, null, self::KIND_WITHDRAW, -$micro, $currency, $withdrawalId, function (array $acct) use ($micro) {
+            return [
+                'sql' => "UPDATE rewards_accounts SET balance_micro = balance_micro - ?, withdrawn_micro = withdrawn_micro + ?,
+                          updated_at = ?, last_activity_at = ? WHERE id = ? AND balance_micro >= ?",
+                'params' => [$micro, $micro, time(), time(), $acct['id'], $micro],
+            ];
+        });
+    }
+
+    /**
+     * Hand a debited withdrawal back (the payout definitively did not happen).
+     * Idempotent per withdrawal id: a second refund finds the first row.
+     */
+    public static function refundWithdrawal(string $accountId, string $withdrawalId, int $micro, string $currency): bool {
+        if ($micro <= 0) {
+            return false;
+        }
+        $already = Database::fetchOne(
+            "SELECT 1 AS x FROM rewards_ledger WHERE account_id = ? AND kind = ? AND note = ? LIMIT 1",
+            [$accountId, self::KIND_WITHDRAW_REFUND, $withdrawalId]
+        );
+        if ($already) {
+            return false;
+        }
+        return self::move($accountId, null, self::KIND_WITHDRAW_REFUND, $micro, $currency, $withdrawalId, function (array $acct) use ($micro) {
+            return [
+                'sql' => "UPDATE rewards_accounts SET balance_micro = balance_micro + ?, withdrawn_micro = MAX(0, withdrawn_micro - ?),
+                          updated_at = ?, last_activity_at = ? WHERE id = ?",
+                'params' => [$micro, $micro, time(), time(), $acct['id']],
             ];
         });
     }
@@ -834,6 +974,8 @@ class Rewards {
             'earned' => self::fromMicro((int)$row['earned_micro'], $cur),
             'spentMicro' => (int)$row['spent_micro'],
             'spent' => self::fromMicro((int)$row['spent_micro'], $cur),
+            'withdrawnMicro' => (int)($row['withdrawn_micro'] ?? 0),
+            'withdrawn' => self::fromMicro((int)($row['withdrawn_micro'] ?? 0), $cur),
             'createdAt' => (int)$row['created_at'],
             'lastActivityAt' => (int)$row['last_activity_at'],
         ];

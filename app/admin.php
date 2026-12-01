@@ -801,10 +801,20 @@ if (isset($_GET['api'])) {
                 // put when the default currency changes ("keep" decision).
                 'rewards' => (function () use ($store) {
                     require_once __DIR__ . '/includes/rewards.php';
+                    require_once __DIR__ . '/includes/rewards_withdraw.php';
                     $rw = Rewards::settingsFromRow($store);
                     $totals = Rewards::storeTotals((string)$store['id']);
                     $outstanding = $totals['balanceMicro'] + $totals['reservedMicro'];
                     $cur = $rw['currency'];
+                    // Withdrawals to the payer's own wallet + the mint reserve
+                    // (RewardsWithdraw). `withdrawLive` is the effective switch
+                    // (rewards live + switch on + mint configured); the
+                    // minimum is reported in the rewards currency (or the
+                    // default currency while none is pinned yet).
+                    $w = Rewards::withdrawSettingsFromRow($store);
+                    $minCur = $cur ?? Rewards::normalizeCurrency((string)($store['default_currency'] ?? 'sat'));
+                    $mintConfigured = !empty($store['mint_url']) && !empty($store['seed_phrase']);
+                    $mintBalanceSats = $mintConfigured ? RewardsWithdraw::mintBalanceSats($store) : 0;
                     return [
                         'enabled' => $rw['enabled'],
                         'percent' => $rw['percent'],
@@ -816,6 +826,15 @@ if (isset($_GET['api'])) {
                         'outstandingDisplay' => $cur !== null ? Rewards::formatMicro($outstanding, $cur) : null,
                         'earnedDisplay' => $cur !== null ? Rewards::formatMicro($totals['earnedMicro'], $cur) : null,
                         'spentDisplay' => $cur !== null ? Rewards::formatMicro($totals['spentMicro'], $cur) : null,
+                        'withdrawnDisplay' => $cur !== null ? Rewards::formatMicro($totals['withdrawnMicro'], $cur) : null,
+                        'withdrawEnabled' => $w['enabled'],
+                        'withdrawLive' => RewardsWithdraw::isEnabled($store),
+                        'withdrawMin' => $w['minMicro'] > 0 ? Rewards::fromMicro($w['minMicro'], $minCur) : '',
+                        'withdrawMinCurrency' => $minCur,
+                        'reserveSats' => $w['reserveSats'],
+                        'reserveActiveSats' => RewardsWithdraw::reserveSats($store),
+                        'mintConfigured' => $mintConfigured,
+                        'mintBalanceSats' => $mintBalanceSats,
                     ];
                 })(),
                 'selfserve' => $storeSelfServe,
@@ -1585,7 +1604,7 @@ if (isset($_GET['api'])) {
             header('Cache-Control: no-store');
 
             $out = fopen('php://output', 'w');
-            fputcsv($out, ['Store', 'Username', 'Currency', 'Balance', 'Reserved', 'Earned', 'Spent', 'Created at (UTC)', 'Last activity (UTC)']);
+            fputcsv($out, ['Store', 'Username', 'Currency', 'Balance', 'Reserved', 'Earned', 'Spent', 'Withdrawn', 'Created at (UTC)', 'Last activity (UTC)']);
             $rwPage = 1000;
             for ($rwOffset = 0; ; $rwOffset += $rwPage) {
                 $rows = Rewards::listAccounts($rwStoreId, $rwQuery, $rwPage, $rwOffset);
@@ -1599,6 +1618,7 @@ if (isset($_GET['api'])) {
                         Rewards::fromMicroExact((int)$r['reserved_micro']),
                         Rewards::fromMicroExact((int)$r['earned_micro']),
                         Rewards::fromMicroExact((int)$r['spent_micro']),
+                        Rewards::fromMicroExact((int)($r['withdrawn_micro'] ?? 0)),
                         gmdate('Y-m-d H:i:s', (int)$r['created_at']),
                         gmdate('Y-m-d H:i:s', (int)$r['last_activity_at']),
                     ]));
@@ -3225,8 +3245,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $rwPercent = null;
                     }
                 }
+                // Withdrawals to the payer's own wallet + mint reserve
+                // (RewardsWithdraw). Fields are optional so the wizard and
+                // the Rewards view's inline enable (which post neither) leave
+                // them untouched. Validated BEFORE anything is saved so a
+                // refused withdrawal setting never half-applies the save.
+                require_once __DIR__ . '/includes/rewards_withdraw.php';
+                $storeRow = Config::getStore($storeId);
+                $rwCurrent = Rewards::withdrawSettingsFromRow($storeRow);
+                $rwWithdrawTouched = isset($_POST['withdraw_enabled']) || isset($_POST['withdraw_min']) || isset($_POST['reserve_sats']);
+                $rwWithdraw = $rwCurrent['enabled'];
+                $rwMinMicro = $rwCurrent['minMicro'];
+                $rwReserve = $rwCurrent['reserveSats'];
+                if ($rwWithdrawTouched) {
+                    $rwWithdraw = isset($_POST['withdraw_enabled']) ? (string)$_POST['withdraw_enabled'] === '1' : $rwWithdraw;
+                    $rwMinCur = Rewards::settingsFromRow($storeRow)['currency']
+                        ?? Rewards::normalizeCurrency(Config::getStoreDefaultCurrency($storeId));
+                    if (isset($_POST['withdraw_min'])) {
+                        $rwMinMicro = Rewards::parseWithdrawMin((string)$_POST['withdraw_min'], $rwMinCur);
+                    }
+                    if (isset($_POST['reserve_sats'])) {
+                        $rwReserve = Rewards::parseReserveSats((string)$_POST['reserve_sats']);
+                    }
+                    if ($rwWithdraw && !$rwEnabled) {
+                        throw new InvalidArgumentException('Enable rewards before enabling withdrawals');
+                    }
+                    if ($rwWithdraw) {
+                        RewardsWithdraw::assertStoreCanEnable($storeRow);
+                    }
+                }
                 Rewards::setStoreSettings($storeId, $rwEnabled, $rwPercent);
+                if ($rwWithdrawTouched) {
+                    Rewards::setWithdrawSettings($storeId, $rwWithdraw, $rwMinMicro, $rwReserve);
+                }
                 $rwSettings = Rewards::forStore($storeId);
+                $rwSaved = Rewards::withdrawSettingsFromRow(Config::getStore($storeId));
                 echo json_encode([
                     'success' => true,
                     'settings' => [
@@ -3234,8 +3287,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'percent' => $rwSettings['percent'],
                         'currency' => $rwSettings['currency'],
                         'live' => Rewards::isEnabledForStore($storeId),
+                        'withdrawEnabled' => $rwSaved['enabled'],
+                        'withdrawLive' => RewardsWithdraw::isEnabledForStore($storeId),
+                        'withdrawMinMicro' => $rwSaved['minMicro'],
+                        'reserveSats' => $rwSaved['reserveSats'],
                     ],
                 ]);
+            } catch (RewardsWithdrawNeedsMint $e) {
+                // The UI routes the operator to the mint set-up on this flag.
+                cashupay_status(400);
+                echo json_encode(['error' => $e->getMessage(), 'needsMint' => true]);
             } catch (InvalidArgumentException $e) {
                 cashupay_status(400);
                 echo json_encode(['error' => $e->getMessage()]);
@@ -8289,6 +8350,7 @@ header('Cache-Control: no-cache, must-revalidate');
                             <option value="email">Email</option>
                             <option value="swap">Swap</option>
                             <option value="sweep">Sweep</option>
+                            <option value="rewards">Rewards</option>
                         </select></span>
                         <span class="inv-filter"><label for="log-store-filter">Store:</label>
                         <select id="log-store-filter">
@@ -8505,6 +8567,56 @@ header('Cache-Control: no-cache, must-revalidate');
                             </p>
                             <p class="form-help" id="rewards-currency-line" style="margin-top:0.5rem;"></p>
                             <p class="form-help" id="rewards-totals-line" style="margin-top:0.25rem;"></p>
+                            <!-- Withdrawals to the payer's own Lightning wallet
+                                 (includes/rewards_withdraw.php): switch, minimum
+                                 in the rewards currency, and the mint reserve that
+                                 funds payouts. The reserve controls only show
+                                 while the switch is on (the reserve is tied to
+                                 it). A store without a mint gets the prompt
+                                 instead of a save. -->
+                            <div id="rewards-withdraw-block" style="margin-top:1rem; padding-top:0.75rem; border-top:1px solid var(--border);">
+                                <div class="toggle-container" style="margin-bottom:0.5rem;">
+                                    <span>Let customers withdraw rewards to their own Lightning wallet</span>
+                                    <label class="toggle">
+                                        <input type="checkbox" id="rewards-withdraw-enabled">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <p class="form-help" style="margin:0 0 0.5rem 0;">
+                                    On the paid screen, a customer whose rewards account is known can
+                                    paste a Lightning address, LNURL, CLINK noffer or Lightning invoice
+                                    and have their balance paid out of this store&rsquo;s Cashu mint
+                                    (the store pays the Lightning fee). There is no password on
+                                    rewards accounts: anyone who knows a username can withdraw its
+                                    balance. The button only shows when the mint holds enough to pay.
+                                </p>
+                                <div id="rewards-mint-prompt" class="hidden" style="margin:0 0 0.75rem 0; padding:0.6rem 0.8rem; border-radius:8px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); font-size:0.82rem;">
+                                    &#9888; Withdrawals are paid from the store&rsquo;s Cashu mint, and this store has none yet.
+                                    <button type="button" class="btn btn-secondary" id="btn-rewards-setup-mint"
+                                            style="display:block; width:auto; margin-top:0.5rem; padding:0.3rem 0.7rem; font-size:0.8rem;">
+                                        Set up a Cashu mint
+                                    </button>
+                                </div>
+                                <div id="rewards-withdraw-fields" class="hidden">
+                                    <label class="form-label" for="rewards-withdraw-min">Minimum withdrawal (<span id="rewards-withdraw-min-cur">sats</span>)</label>
+                                    <input type="text" class="form-input" id="rewards-withdraw-min" inputmode="decimal"
+                                           placeholder="0" autocomplete="off">
+                                    <p class="form-help" style="margin-top:0.5rem;">
+                                        Blank or 0 = no minimum. Entered in the currency the balances are kept in.
+                                    </p>
+                                    <label class="form-label" for="rewards-reserve-sats" style="margin-top:0.75rem;">Mint reserve (sats)</label>
+                                    <input type="text" class="form-input" id="rewards-reserve-sats" inputmode="numeric"
+                                           placeholder="0" autocomplete="off">
+                                    <p class="form-help" style="margin-top:0.5rem;">
+                                        How much to keep in the mint for withdrawals. Automatic cashout leaves this
+                                        amount in the mint, and while the mint holds less, invoices small enough to fit
+                                        the shortfall are paid into the mint before any other Lightning path.
+                                        Fees due are still paid out of it, and your own manual withdrawals may dip
+                                        into it (you are warned).
+                                    </p>
+                                    <p class="form-help" id="rewards-reserve-line" style="margin-top:0.25rem;"></p>
+                                </div>
+                            </div>
                             <div id="rewards-error" class="hidden" style="margin-top:0.5rem; color: var(--error); font-size: 0.85rem;"></div>
                             <button type="button" class="btn btn-full" id="btn-save-rewards" style="margin-top:0.75rem;">
                                 Save Rewards
@@ -10736,6 +10848,9 @@ header('Cache-Control: no-cache, must-revalidate');
                 </div>
                 <p class="form-help" id="withdraw-amount-fiat-equiv" style="display: none;"></p>
                 <p class="form-help">Available: <span id="withdraw-available">0</span></p>
+                <!-- Rewards mint reserve (RewardsWithdraw): the operator may dip
+                     into it, but is told so (operator decision: warn, allow). -->
+                <p class="form-help hidden" id="withdraw-reserve-warning" style="color: var(--warning, #f59e0b);"></p>
             </div>
 
             <button class="btn btn-full" id="btn-confirm-withdraw">Withdraw</button>
@@ -11934,6 +12049,10 @@ header('Cache-Control: no-cache, must-revalidate');
             // Store settings → Rewards card.
             const saveRewardsBtn = document.getElementById('btn-save-rewards');
             if (saveRewardsBtn) saveRewardsBtn.addEventListener('click', saveRewardsSettings);
+            const rwWithdrawToggle = document.getElementById('rewards-withdraw-enabled');
+            if (rwWithdrawToggle) rwWithdrawToggle.addEventListener('change', refreshRewardsWithdrawVisibility);
+            const rwSetupMintBtn = document.getElementById('btn-rewards-setup-mint');
+            if (rwSetupMintBtn) rwSetupMintBtn.addEventListener('click', rewardsSetupMint);
             const rwInlineBtn = document.getElementById('btn-rewards-inline-enable');
             if (rwInlineBtn) rwInlineBtn.addEventListener('click', enableRewardsFromView);
             const rwInlinePct = document.getElementById('rewards-inline-percent');
@@ -13622,6 +13741,7 @@ header('Cache-Control: no-cache, must-revalidate');
                         <td class="inv-amount">${escapeHtml(a.balanceDisplay)}${secondary ? `<div style="font-size:0.78rem; color:var(--text-secondary);">${escapeHtml(secondary)}</div>` : ''}${reserved}</td>
                         <td class="inv-amount">${escapeHtml(fmt(a.earned))}</td>
                         <td class="inv-amount">${escapeHtml(fmt(a.spent))}</td>
+                        <td class="inv-amount">${escapeHtml(fmt(a.withdrawn == null ? '0' : a.withdrawn))}</td>
                         <td class="rw-when">${formatPaidTime(a.lastActivityAt)}</td>
                     </tr>
                 `;
@@ -13637,6 +13757,7 @@ header('Cache-Control: no-cache, must-revalidate');
                                 <th class="inv-amount">Balance</th>
                                 <th class="inv-amount">Earned</th>
                                 <th class="inv-amount">Spent</th>
+                                <th class="inv-amount">Withdrawn</th>
                                 <th class="rw-when">Last activity</th>
                             </tr>
                         </thead>
@@ -14888,6 +15009,22 @@ header('Cache-Control: no-cache, must-revalidate');
                 }
             } else {
                 equivEl.style.display = 'none';
+            }
+
+            // Rewards mint reserve: warn (never block) when this withdrawal
+            // would leave the mint below what the store keeps for customer
+            // rewards withdrawals.
+            const reserveWarn = document.getElementById('withdraw-reserve-warning');
+            if (reserveWarn) {
+                const rw = dashboardData && dashboardData.rewards;
+                const reserveSats = rw ? Number(rw.reserveActiveSats) || 0 : 0;
+                const mintBalSats = rw ? Number(rw.mintBalanceSats) : NaN;
+                const dips = reserveSats > 0 && amountSats > 0 && Number.isFinite(mintBalSats)
+                    && (mintBalSats - amountSats) < reserveSats;
+                reserveWarn.textContent = dips
+                    ? `This dips into the ${formatSatsShort(reserveSats)} reserve kept for customer rewards withdrawals (mint holds ${formatSatsShort(mintBalSats)}). Customers may be unable to withdraw until the reserve refills.`
+                    : '';
+                reserveWarn.classList.toggle('hidden', !dips);
             }
 
             // Validate and update button state
@@ -17813,10 +17950,66 @@ header('Cache-Control: no-cache, must-revalidate');
             const totalsLine = document.getElementById('rewards-totals-line');
             if (totalsLine) {
                 totalsLine.textContent = rw.accounts > 0
-                    ? `${rw.accounts} account${rw.accounts === 1 ? '' : 's'} · ${rw.outstandingDisplay || '0'} outstanding · ${rw.earnedDisplay || '0'} earned · ${rw.spentDisplay || '0'} spent in total.`
+                    ? `${rw.accounts} account${rw.accounts === 1 ? '' : 's'} · ${rw.outstandingDisplay || '0'} outstanding · ${rw.earnedDisplay || '0'} earned · ${rw.spentDisplay || '0'} spent · ${rw.withdrawnDisplay || '0'} withdrawn in total.`
                     : 'No rewards accounts yet.';
             }
+            // Withdrawals + mint reserve (RewardsWithdraw).
+            const wEnabled = document.getElementById('rewards-withdraw-enabled');
+            if (wEnabled) {
+                wEnabled.checked = !!rw.withdrawEnabled;
+                const minEl = document.getElementById('rewards-withdraw-min');
+                const resEl = document.getElementById('rewards-reserve-sats');
+                if (minEl) minEl.value = rw.withdrawMin || '';
+                if (resEl) resEl.value = rw.reserveSats > 0 ? String(rw.reserveSats) : '';
+                const curEl = document.getElementById('rewards-withdraw-min-cur');
+                if (curEl) curEl.textContent = rewardsCurrencyLabel(rw.withdrawMinCurrency || rw.currency || rw.defaultCurrency);
+                const line = document.getElementById('rewards-reserve-line');
+                if (line) {
+                    if (rw.mintConfigured) {
+                        const bal = Number(rw.mintBalanceSats);
+                        const balText = Number.isFinite(bal) ? formatSatsShort(bal) : 'unknown';
+                        const reserve = Number(rw.reserveSats) || 0;
+                        let text = `The mint currently holds ${balText}.`;
+                        if (reserve > 0 && Number.isFinite(bal)) {
+                            text += bal >= reserve
+                                ? ' The reserve is full.'
+                                : ` ${formatSatsShort(reserve - bal)} short of the reserve: invoices up to that size go to the mint first.`;
+                        }
+                        line.textContent = text;
+                    } else {
+                        line.textContent = '';
+                    }
+                }
+                refreshRewardsWithdrawVisibility();
+            }
             clearAwError('rewards-error');
+        }
+
+        // Show the minimum / reserve fields only while withdrawals are
+        // ticked, and the mint prompt when the store has no mint to pay from.
+        function refreshRewardsWithdrawVisibility() {
+            const rw = dashboardData && dashboardData.rewards;
+            const wEnabled = document.getElementById('rewards-withdraw-enabled');
+            const fields = document.getElementById('rewards-withdraw-fields');
+            const prompt = document.getElementById('rewards-mint-prompt');
+            if (!wEnabled || !fields || !prompt) return;
+            const on = wEnabled.checked;
+            const hasMint = !!(rw && rw.mintConfigured);
+            fields.classList.toggle('hidden', !on);
+            prompt.classList.toggle('hidden', !(on && !hasMint));
+        }
+
+        // "Set up a Cashu mint" from the Rewards card: open the Lightning
+        // payments card at its Cashu section and the enable-mint modal there.
+        function rewardsSetupMint() {
+            const card = document.getElementById('card-lightning-payments');
+            if (card) card.classList.remove('collapsed');
+            const section = document.getElementById('ln-section-cashu');
+            if (section) {
+                section.classList.remove('collapsed');
+                section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+            openEnableMintModal();
         }
 
         async function saveRewardsSettings() {
@@ -17829,12 +18022,25 @@ header('Cache-Control: no-cache, must-revalidate');
             if (enabled === '1' && percent === '') {
                 return awError('rewards-error', 'Set a cash back percentage to enable rewards.');
             }
+            const wEnabledEl = document.getElementById('rewards-withdraw-enabled');
+            const withdrawEnabled = wEnabledEl && wEnabledEl.checked ? '1' : '0';
+            const withdrawMin = (document.getElementById('rewards-withdraw-min')?.value || '').trim();
+            const reserveSats = (document.getElementById('rewards-reserve-sats')?.value || '').trim();
+            if (withdrawEnabled === '1' && enabled !== '1') {
+                return awError('rewards-error', 'Enable rewards before enabling withdrawals.');
+            }
+            if (withdrawEnabled === '1' && !(dashboardData && dashboardData.rewards && dashboardData.rewards.mintConfigured)) {
+                refreshRewardsWithdrawVisibility();
+                return awError('rewards-error', 'Withdrawals are paid from the store\'s Cashu mint. Set up a mint for this store first.');
+            }
             const btn = document.getElementById('btn-save-rewards');
             if (btn) btn.disabled = true;
             try {
                 const response = await postWithCsrf(adminUrl,
                     `action=save_rewards_settings&store_id=${encodeURIComponent(currentStoreId)}`
                     + `&enabled=${enabled}&percent=${encodeURIComponent(percent)}`
+                    + `&withdraw_enabled=${withdrawEnabled}&withdraw_min=${encodeURIComponent(withdrawMin)}`
+                    + `&reserve_sats=${encodeURIComponent(reserveSats)}`
                 );
                 const { ok, data } = await readJsonResponse(response);
                 if (ok) {
@@ -17842,6 +18048,10 @@ header('Cache-Control: no-cache, must-revalidate');
                     await loadDashboard();
                     refreshRewardsCard();
                 } else {
+                    if (data && data.needsMint) {
+                        const prompt = document.getElementById('rewards-mint-prompt');
+                        if (prompt) prompt.classList.remove('hidden');
+                    }
                     awError('rewards-error', data.error || 'Failed to save');
                 }
             } catch (e) {

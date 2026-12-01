@@ -20,6 +20,7 @@ require_once __DIR__ . '/includes/offline_cashu.php';
 require_once __DIR__ . '/includes/wallet_tabs.php';
 require_once __DIR__ . '/includes/tip_jars.php';
 require_once __DIR__ . '/includes/rewards_flow.php';
+require_once __DIR__ . '/includes/rewards_withdraw.php';
 
 // Check setup
 if (!Database::isInitialized() || !Config::isSetupComplete()) {
@@ -221,14 +222,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'noffe
  */
 function cashupay_rewards_poll(array $invoice): array {
     if ($invoice['status'] === 'New') {
-        return ['earned' => null, 'applied' => null];
+        return ['earned' => null, 'applied' => null, 'withdraw' => null];
     }
-    $view = RewardsFlow::invoiceView($invoice);
-    return cashupay_rewards_subset($view);
+    $store = Config::getStore((string)$invoice['store_id']) ?? [];
+    $view = RewardsFlow::invoiceView($invoice, $store);
+    return cashupay_rewards_subset($view, cashupay_rewards_withdraw_block($invoice, $store));
+}
+
+/**
+ * The payer-facing `withdraw` block (RewardsWithdraw::availability without
+ * the admin-only reason / raw micro figures): whether the paid screen offers
+ * "Withdraw my rewards", the account it would pay from, and the amount
+ * bounds in the rewards currency. Null when there is nothing to offer.
+ */
+function cashupay_rewards_withdraw_block(array $invoice, ?array $store = null): ?array {
+    $a = RewardsWithdraw::availability($invoice, $store);
+    if ($a === null) {
+        return null;
+    }
+    return [
+        'available' => (bool)$a['available'],
+        'username' => (string)$a['username'],
+        'currency' => (string)$a['currency'],
+        'satCurrency' => (bool)$a['satCurrency'],
+        'balanceDisplay' => (string)$a['balanceDisplay'],
+        'maxAmount' => (string)$a['maxAmount'],
+        'maxDisplay' => (string)$a['maxDisplay'],
+        'minDisplay' => $a['minDisplay'],
+    ];
 }
 
 /** The payer-facing subset of RewardsFlow::invoiceView (no account ids). */
-function cashupay_rewards_subset(array $view): array {
+function cashupay_rewards_subset(array $view, ?array $withdraw = null): array {
     $earned = $view['earned'] ?? null;
     $applied = $view['applied'] ?? null;
     return [
@@ -245,6 +270,9 @@ function cashupay_rewards_subset(array $view): array {
             'display' => (string)$applied['display'],
             'fullCoverage' => (bool)$applied['fullCoverage'],
         ],
+        // Withdraw-to-own-wallet offer (cashupay_rewards_withdraw_block);
+        // null until an account is tied to the paid invoice.
+        'withdraw' => $withdraw,
     ];
 }
 
@@ -259,7 +287,7 @@ function cashupay_rewards_subset(array $view): array {
 // and digits only) before anything is looked up, and only the stored,
 // validated spelling is ever echoed back.
 if ($_SERVER['REQUEST_METHOD'] === 'POST'
-        && in_array($_POST['action'] ?? '', ['rewards_apply', 'rewards_remove', 'rewards_claim'], true)) {
+        && in_array($_POST['action'] ?? '', ['rewards_apply', 'rewards_remove', 'rewards_claim', 'rewards_withdraw'], true)) {
     header('Content-Type: application/json');
     $rewardsAction = (string)$_POST['action'];
     if (Invoice::getById($invoiceId) === null) {
@@ -269,6 +297,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST'
     }
     $rewardsUsername = is_string($_POST['username'] ?? null) ? trim($_POST['username']) : '';
     $jsonFlags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
+    if ($rewardsAction === 'rewards_withdraw') {
+        // Pay the paid invoice's rewards account out to the payer's own
+        // wallet (RewardsWithdraw::request). The account is the one tied to
+        // THIS invoice (applied or just claimed), so no username is taken
+        // here. 400 carries the fixed payer-facing phrase; a payout the mint
+        // may still complete answers 202 with pending=true. Afterwards the
+        // page re-reads the withdraw block so the offer reflects the new
+        // balance.
+        $destination = is_string($_POST['destination'] ?? null) ? trim($_POST['destination']) : '';
+        $amount = is_string($_POST['amount'] ?? null) ? trim($_POST['amount']) : '';
+        $res = RewardsWithdraw::request($invoiceId, $destination, $amount);
+        $after = Invoice::getById($invoiceId);
+        $withdrawAfter = $after ? cashupay_rewards_withdraw_block($after) : null;
+        if (empty($res['ok'])) {
+            cashupay_status(!empty($res['pending']) ? 202 : 400);
+            echo json_encode([
+                'ok' => false,
+                'pending' => !empty($res['pending']),
+                'error' => (string)$res['error'],
+                'withdraw' => $withdrawAfter,
+            ], $jsonFlags);
+            exit;
+        }
+        $w = $res['withdrawal'];
+        echo json_encode([
+            'ok' => true,
+            'paid' => [
+                'display' => (string)$w['display'],
+                'sats' => (int)$w['sats'],
+                'destinationType' => (string)$w['destinationType'],
+            ],
+            'withdraw' => $withdrawAfter,
+        ], $jsonFlags);
+        exit;
+    }
     if ($rewardsAction === 'rewards_apply') {
         $res = RewardsFlow::applyToInvoice($invoiceId, $rewardsUsername);
         if (empty($res['ok'])) {
@@ -307,12 +370,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST'
         echo json_encode(['ok' => false, 'error' => (string)$res['error']], $jsonFlags);
         exit;
     }
+    // The claim ties an account to the invoice, which is what the withdraw
+    // offer keys on: hand the page the fresh block so the button can show
+    // without waiting for the next poll.
+    $claimedInvoice = Invoice::getById($invoiceId);
     echo json_encode([
         'ok' => true,
         'credited' => [
             'display' => (string)($res['credited']['display'] ?? ''),
             'username' => (string)($res['credited']['username'] ?? ''),
         ],
+        'withdraw' => $claimedInvoice ? cashupay_rewards_withdraw_block($claimedInvoice) : null,
     ], $jsonFlags);
     exit;
 }
@@ -611,6 +679,12 @@ $rewardsClaimedTo = $rewardsEarned !== null ? ($rewardsEarned['claimedTo'] ?? nu
 // The claim / credited blocks are rendered (hidden) whenever the store runs
 // rewards, so the page can fill them when the status flips to Settled.
 $rewardsRenderClaim = !empty($rewardsView['enabled']) || $rewardsEarned !== null;
+// Withdraw-to-own-wallet offer (RewardsWithdraw): rendered (hidden) whenever
+// the store has withdrawals live, filled from the poll once an account is
+// tied to the paid invoice.
+$rewardsWithdrawStore = Config::getStore($invoice['store_id']) ?? [];
+$rewardsRenderWithdraw = RewardsWithdraw::isEnabled($rewardsWithdrawStore) && empty($invoice['tip_jar_id']);
+$rewardsWithdrawInitial = $rewardsRenderWithdraw ? cashupay_rewards_withdraw_block($invoice, $rewardsWithdrawStore) : null;
 
 // Format amount for display - use store's mint unit. With rewards applied
 // the headline is what is still owed (amount_sats already follows it).
@@ -1556,6 +1630,44 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
             color: var(--success);
             text-align: center;
         }
+        /* Withdraw-to-own-wallet offer on the success screen. */
+        .rewards-withdraw {
+            width: 100%;
+            margin: 0 0 1rem;
+            text-align: center;
+        }
+        .rewards-withdraw > .btn {
+            width: 100%;
+        }
+        .rewards-withdraw form {
+            margin: 0.75rem 0 0;
+            padding: 1rem;
+            background: rgba(0, 0, 0, 0.25);
+            border-radius: 12px;
+            text-align: left;
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+        }
+        .rewards-withdraw form .form-input {
+            width: 100%;
+            background: rgba(0, 0, 0, 0.3);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            padding: 0.75rem 1rem;
+            color: var(--text-primary);
+            font-size: 0.9rem;
+            margin-bottom: 0.5rem;
+        }
+        .rewards-withdraw form .form-input:focus {
+            outline: none;
+            border-color: var(--accent);
+        }
+        .rewards-withdraw form .btn-row {
+            margin-top: 0.5rem;
+        }
+        .rewards-withdraw .rewards-credited {
+            margin: 0.75rem 0 0;
+        }
 
         .footer {
             padding: 1rem;
@@ -2293,6 +2405,31 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
                 </div>
                 <div class="rewards-credited <?= $rewardsClaimedTo !== null ? '' : 'hidden' ?>" id="rewards-credited"><span id="rewards-credited-amount"><?= htmlspecialchars($rewardsClaimedTo !== null ? $rewardsEarned['display'] : '') ?></span> in rewards credited to <strong id="rewards-credited-user"><?= htmlspecialchars((string)($rewardsClaimedTo ?? '')) ?></strong>.</div>
                 <?php endif; ?>
+                <?php if ($rewardsRenderWithdraw): ?>
+                <!-- Withdraw rewards to the payer's own Lightning wallet
+                     (includes/rewards_withdraw.php). The button shows once the
+                     poll reports an account tied to this paid invoice whose
+                     balance the store's mint can pay; the form takes a
+                     Lightning address / LNURL / CLINK noffer / BOLT11 and an
+                     amount in the rewards currency (a BOLT11 brings its own). -->
+                <div class="rewards-withdraw hidden" id="rewards-withdraw">
+                    <button type="button" class="btn btn-secondary" id="rewards-withdraw-btn">Withdraw my rewards</button>
+                    <form id="rewards-withdraw-form" class="hidden" novalidate>
+                        <p class="rewards-claim-text" id="rewards-withdraw-text"></p>
+                        <input type="text" class="form-input" id="rewards-withdraw-destination" name="destination"
+                               placeholder="Lightning address, LNURL, noffer or invoice" autocomplete="off" spellcheck="false">
+                        <input type="text" class="form-input" id="rewards-withdraw-amount" name="amount"
+                               placeholder="Amount" inputmode="decimal" autocomplete="off">
+                        <p class="rewards-hint" id="rewards-withdraw-hint"></p>
+                        <div class="btn-row">
+                            <button type="submit" class="btn" id="rewards-withdraw-submit">Withdraw</button>
+                            <button type="button" class="btn btn-secondary" id="rewards-withdraw-cancel">Cancel</button>
+                        </div>
+                        <div class="rewards-status hidden" id="rewards-withdraw-status"></div>
+                    </form>
+                    <div class="rewards-credited hidden" id="rewards-withdrawn"></div>
+                </div>
+                <?php endif; ?>
                 <div class="invoice-details">
                     <div><span class="label">Invoice:</span><span class="invoice-id-value"><?= htmlspecialchars($invoice['id']) ?></span></div>
                     <?php if ($invoiceNote !== ''): ?>
@@ -2393,7 +2530,7 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
         // Cash back rewards as rendered: {earned: {display, fiatDisplay,
         // claimable, claimedTo} | null, applied: {...} | null}. The poll
         // carries the same shape once the invoice settles.
-        let rewardsState = <?= json_encode(cashupay_rewards_subset($rewardsView), JSON_HEX_TAG | JSON_HEX_AMP) ?>;
+        let rewardsState = <?= json_encode(cashupay_rewards_subset($rewardsView, $rewardsWithdrawInitial), JSON_HEX_TAG | JSON_HEX_AMP) ?>;
         // CLINK noffer receive: subscription params so the page can watch the
         // offer's relay for the merchant's kind-21001 payment receipt. Null
         // unless this invoice rides the noffer rail.
@@ -3148,6 +3285,7 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
         // the settlement carried no earn yet.
         let rewardsEarnedFetched = false;
         function renderRewardsEarned() {
+            renderRewardsWithdraw();
             const claim = document.getElementById('rewards-claim');
             const credited = document.getElementById('rewards-credited');
             if (!claim || !credited) return;
@@ -3190,6 +3328,111 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
                 console.error('Rewards poll error:', e);
             }
         }
+        // Withdraw to the payer's own wallet: the button shows while the
+        // server offers it (account tied to this paid invoice, balance the
+        // mint can pay, above the store's minimum). Renders from
+        // rewardsState.withdraw; a paid-out balance that drops below the
+        // minimum hides the button again.
+        let rewardsWithdrawWired = false;
+        let rewardsWithdrawOpen = false;
+        let rewardsWithdrawDone = false;
+        function renderRewardsWithdraw() {
+            const block = document.getElementById('rewards-withdraw');
+            if (!block) return;
+            wireRewardsWithdraw();
+            const w = rewardsState && rewardsState.withdraw;
+            const btn = document.getElementById('rewards-withdraw-btn');
+            const form = document.getElementById('rewards-withdraw-form');
+            const available = !!(w && w.available) && currentStatus === 'Settled';
+            if (!available && !rewardsWithdrawDone) {
+                block.classList.add('hidden');
+                return;
+            }
+            block.classList.remove('hidden');
+            btn.classList.toggle('hidden', !available || rewardsWithdrawOpen);
+            form.classList.toggle('hidden', !(available && rewardsWithdrawOpen));
+            if (available) {
+                const cur = w.satCurrency ? 'sats' : w.currency;
+                document.getElementById('rewards-withdraw-text').textContent =
+                    `Send up to ${w.maxDisplay} of your rewards (${w.username}) to your own Lightning wallet. The store pays the Lightning fee.`;
+                const amountEl = document.getElementById('rewards-withdraw-amount');
+                if (!amountEl.dataset.touched) amountEl.value = w.maxAmount || '';
+                amountEl.placeholder = `Amount in ${cur}`;
+                document.getElementById('rewards-withdraw-hint').textContent =
+                    (w.minDisplay ? `Minimum ${w.minDisplay}. ` : '') + `Paste a Lightning invoice to use its own amount instead.`;
+            }
+        }
+        function wireRewardsWithdraw() {
+            if (rewardsWithdrawWired) return;
+            const form = document.getElementById('rewards-withdraw-form');
+            if (!form) return;
+            rewardsWithdrawWired = true;
+            const btn = document.getElementById('rewards-withdraw-btn');
+            const cancel = document.getElementById('rewards-withdraw-cancel');
+            const submit = document.getElementById('rewards-withdraw-submit');
+            const dest = document.getElementById('rewards-withdraw-destination');
+            const amountEl = document.getElementById('rewards-withdraw-amount');
+            const status = document.getElementById('rewards-withdraw-status');
+            const done = document.getElementById('rewards-withdrawn');
+            btn.addEventListener('click', () => {
+                rewardsWithdrawOpen = true;
+                renderRewardsWithdraw();
+                dest.focus();
+            });
+            cancel.addEventListener('click', () => {
+                rewardsWithdrawOpen = false;
+                rewardsSetStatus(status, '', null);
+                renderRewardsWithdraw();
+            });
+            amountEl.addEventListener('input', () => { amountEl.dataset.touched = '1'; });
+            // A pasted BOLT11 carries its own amount: show that and lock the field.
+            dest.addEventListener('input', () => {
+                const v = dest.value.trim().replace(/^lightning:/i, '');
+                const isBolt11 = /^ln(bc|tb|tbs|bcrt)[0-9]/i.test(v) && v.length > 20;
+                amountEl.disabled = isBolt11;
+                if (isBolt11) amountEl.placeholder = 'Amount taken from the invoice';
+            });
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const destination = dest.value.trim();
+                if (!destination) { rewardsSetStatus(status, 'Enter where to send your rewards.', 'error'); return; }
+                submit.disabled = true;
+                cancel.disabled = true;
+                rewardsSetStatus(status, 'Sending…', null);
+                try {
+                    const res = await rewardsPost('rewards_withdraw', { destination: destination, amount: amountEl.disabled ? '' : amountEl.value.trim() });
+                    if (res.data && Object.prototype.hasOwnProperty.call(res.data, 'withdraw')) {
+                        rewardsState = Object.assign({}, rewardsState, { withdraw: res.data.withdraw });
+                    }
+                    if (res.ok) {
+                        const p = res.data.paid || {};
+                        rewardsWithdrawDone = true;
+                        rewardsWithdrawOpen = false;
+                        done.textContent = `${p.display || ''} in rewards sent to your Lightning wallet.`;
+                        done.classList.remove('hidden');
+                        rewardsSetStatus(status, '', null);
+                        dest.value = '';
+                        amountEl.disabled = false;
+                        delete amountEl.dataset.touched;
+                        renderRewardsWithdraw();
+                        return;
+                    }
+                    if (res.status === 202 && res.data && res.data.pending) {
+                        rewardsWithdrawDone = true;
+                        rewardsWithdrawOpen = false;
+                        done.textContent = String(res.data.error || '');
+                        done.classList.remove('hidden');
+                        renderRewardsWithdraw();
+                        return;
+                    }
+                    rewardsSetStatus(status, rewardsErrorText(res, 'The withdrawal could not be sent right now, please try again'), 'error');
+                } catch (err) {
+                    rewardsSetStatus(status, 'Network error — please try again.', 'error');
+                }
+                submit.disabled = false;
+                cancel.disabled = false;
+            });
+        }
         let rewardsClaimWired = false;
         function wireRewardsClaim() {
             if (rewardsClaimWired) return;
@@ -3224,6 +3467,7 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
                         const c = res.data.credited || {};
                         rewardsState = Object.assign({}, rewardsState, {
                             earned: { display: c.display || '', fiatDisplay: null, claimable: false, claimedTo: c.username || username },
+                            withdraw: Object.prototype.hasOwnProperty.call(res.data, 'withdraw') ? res.data.withdraw : (rewardsState && rewardsState.withdraw) || null,
                         });
                         renderRewardsEarned();
                         return;

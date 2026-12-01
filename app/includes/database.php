@@ -279,7 +279,7 @@ class Database {
                 // on existing installs that haven't yet picked it up. All migrations
                 // are idempotent, so a fire is safe.
                 $hasLatestMigration = $hasConfig
-                    && self::columnExists($pdo, 'stores', 'trusted_mints_enabled');
+                    && self::columnExists($pdo, 'stores', 'rewards_reserve_sats');
                 // The auto-withdraw → auto-cashout rename is a data-only migration
                 // (config key + notification event labels) with no schema artifact
                 // to mark it done, so probe for the legacy config key directly. The
@@ -2580,6 +2580,57 @@ HTACCESS;
         // the getInstance() migration marker and the marker tests drop it.
         if (!self::columnExists($pdo, 'stores', 'trusted_mints_enabled')) {
             $pdo->exec("ALTER TABLE stores ADD COLUMN trusted_mints_enabled INTEGER NOT NULL DEFAULT 1");
+        }
+
+        // ---- Rewards withdrawals + mint reserve (see includes/rewards_withdraw.php) ----
+        // Per store: whether payers may withdraw their rewards balance to
+        // their own Lightning wallet (paid out of the store's Cashu mint), the
+        // minimum withdrawal in micro-units of the rewards currency, and the
+        // reserve the store keeps in the mint for those payouts (sats; exempt
+        // from the auto-cashout sweep, filled by routing invoices to the
+        // mint). stores.rewards_reserve_sats is the getInstance() migration
+        // marker for this set — a plain column on purpose (no index / FK) so
+        // the marker tests can DROP COLUMN it. rewards_accounts.withdrawn_micro
+        // is the lifetime counter the Rewards view / CSV show; every payout is
+        // a rewards_withdrawals row (pending -> paid | failed) so a crash
+        // between the melt and the bookkeeping is reconcilable against the
+        // mint's melt quote (RewardsWithdraw::reconcilePending).
+        if (!self::columnExists($pdo, 'stores', 'rewards_withdraw_enabled')) {
+            $pdo->exec("ALTER TABLE stores ADD COLUMN rewards_withdraw_enabled INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!self::columnExists($pdo, 'stores', 'rewards_withdraw_min_micro')) {
+            $pdo->exec("ALTER TABLE stores ADD COLUMN rewards_withdraw_min_micro INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!self::columnExists($pdo, 'rewards_accounts', 'withdrawn_micro')) {
+            $pdo->exec("ALTER TABLE rewards_accounts ADD COLUMN withdrawn_micro INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!self::tableExists($pdo, 'rewards_withdrawals')) {
+            $pdo->exec("
+                CREATE TABLE rewards_withdrawals (
+                    id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL,
+                    store_id TEXT NOT NULL,
+                    invoice_id TEXT DEFAULT NULL,          -- the paid invoice it was requested from
+                    amount_micro INTEGER NOT NULL,         -- debited from the account (rewards currency)
+                    currency TEXT NOT NULL,
+                    amount_sats INTEGER NOT NULL,          -- what the destination receives
+                    destination_type TEXT NOT NULL,        -- bolt11 | lnaddress | lnurl | noffer
+                    destination TEXT NOT NULL,             -- display form (bolt11 truncated)
+                    melt_quote_id TEXT DEFAULT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending', -- pending | paid | failed
+                    error TEXT DEFAULT NULL,
+                    fee_sats INTEGER NOT NULL DEFAULT 0,   -- absorbed by the store
+                    preimage TEXT DEFAULT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    FOREIGN KEY (account_id) REFERENCES rewards_accounts(id) ON DELETE CASCADE
+                );
+            ");
+            $pdo->exec("CREATE INDEX idx_rewards_withdrawals_account ON rewards_withdrawals(account_id, created_at);");
+            $pdo->exec("CREATE INDEX idx_rewards_withdrawals_status ON rewards_withdrawals(status, created_at);");
+        }
+        if (!self::columnExists($pdo, 'stores', 'rewards_reserve_sats')) {
+            $pdo->exec("ALTER TABLE stores ADD COLUMN rewards_reserve_sats INTEGER NOT NULL DEFAULT 0");
         }
     }
 

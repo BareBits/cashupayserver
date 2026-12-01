@@ -20,7 +20,8 @@ Rewards are off by default and switched on per store.
   every install type and when adding a store) takes the checkbox and the
   percentage; "Skip for now" leaves rewards off.
 - **Store settings → Rewards card** — the same two controls afterwards,
-  plus the currency the balances are kept in and a link to the Rewards
+  plus the currency the balances are kept in, the withdrawal switch with
+  its minimum and mint reserve (see below) and a link to the Rewards
   view.
 - **Admin → Rewards view** — an admin-only list of every rewards account
   (search by username; balance with its fiat/sats equivalent, lifetime
@@ -130,6 +131,93 @@ username safe. Say so to your customers, and keep balances modest.
 - **Expiry.** An invoice that expires with rewards applied releases the
   reservation back to the account.
 
+## Withdrawing rewards to the payer's own wallet
+
+Optionally, a store can let payers take their balance **out** instead of
+spending it at the store. Switch it on in **Store settings → Rewards card →
+"Let customers withdraw rewards to their own Lightning wallet"**. It
+requires a Cashu mint on the store, because the payout is a Lightning
+payment made by the store's mint wallet: a store without one is shown a
+prompt that opens the mint set-up instead of saving.
+
+**On the paid screen**, once the rewards account is known — rewards were
+applied to the invoice, or the payer has just claimed the earn — a
+**Withdraw my rewards** button appears. It opens a small form:
+
+- **Destination** — a Lightning address (`name@wallet.com`), a raw
+  LNURL-pay string (`lnurl1…`), a CLINK noffer (`noffer1…`) or a BOLT11
+  Lightning invoice (a `lightning:` prefix is tolerated).
+- **Amount** — in the rewards currency (whole sats on a sat store, up to
+  two decimals on a fiat one), pre-filled with the most the payer can take
+  right now. A pasted BOLT11 brings its own amount and the field locks; an
+  amountless invoice is refused.
+
+The payer receives exactly the requested amount. **The store pays the
+Lightning fee**: the mint's fee reserve comes out of the store's mint
+balance on top of the payout.
+
+The button only shows when the payout can actually happen: the offered
+maximum is the smaller of the payer's balance and what the mint holds
+(minus a small fee buffer), and it must reach the store's **minimum
+withdrawal**. The minimum is set in the Rewards card, in the currency the
+balances are kept in (blank = none). If the mint is short, the button is
+simply absent — the payer keeps the balance and can spend it at the store
+as before.
+
+Bookkeeping: the amount is taken off the account first (ledger kind
+`withdraw`, keyed on the withdrawal, so several withdrawals can follow one
+paid invoice), then paid. A payout that definitively fails is refunded on
+the spot (`withdraw_refund`). A payout whose outcome is uncertain — the
+mint accepted the melt but the response was lost — stays `pending` in
+`rewards_withdrawals` and the cron settles it against the mint's melt
+quote: paid stays paid, unpaid is refunded. Lifetime withdrawn totals show
+in the Rewards view and its CSV.
+
+**Security.** Withdrawals do not add a password: the username remains the
+only key, as everywhere else in rewards. Until now, someone who guessed a
+username could spend that balance *at your store*; with withdrawals on
+they can pay any small invoice, claim its earn to the guessed username and
+cash the whole balance out to their own wallet. Tell your customers to
+pick hard-to-guess usernames, keep the percentage and balances modest, and
+consider a minimum withdrawal. The payment-page rate limit blunts guessing
+but does not remove this risk.
+
+### The mint reserve
+
+Withdrawals need funds in the mint, but a store that cashes out to a
+Lightning wallet sweeps its mint empty on every cron tick. The **Mint
+reserve (sats)** field in the Rewards card (shown while withdrawals are
+on; the reserve is tied to that switch) is the amount the store keeps in
+the mint for payouts:
+
+- **Automatic cashout leaves it in the mint.** The sweep only drains what
+  sits above the reserve. On a fiat mint the reserve is converted at the
+  current rate; when no rate is available the store is skipped for that
+  tick rather than swept.
+- **It fills itself from incoming payments.** While the mint holds less
+  than the reserve, an invoice whose amount fits the shortfall has its
+  Lightning rail routed to the **mint first** — the same no-overpay gate as
+  the fee redirect, so the reserve is never overshot by more than one
+  invoice. A larger invoice keeps the normal order. The store's Cashu
+  maximum payment size still applies, a fee-redirected invoice is left
+  alone, and if the mint cannot quote, the configured Lightning paths are
+  tried as usual. The invoice's attempt log says when the mint was tried
+  first for the reserve.
+- **Fees due are still paid out of it.** The cron fee settlement ignores
+  the reserve.
+- **Your own withdrawals may dip into it.** The Withdraw dialog warns when
+  an amount would leave the mint below the reserve, and lets you proceed.
+
+### Why not on-chain?
+
+Cashu mints only pay out over Lightning: the protocol's melt methods are
+BOLT11 (and, on some mints, BOLT12), and the bundled wallet library speaks
+the BOLT11 endpoints. The server itself holds only watch-only xpubs for
+its on-chain rail, so it cannot sign an on-chain spend, and no
+Lightning-to-on-chain swap provider is currently available. An on-chain
+withdrawal would need a mint implementing an on-chain melt method (plus
+library support) or a live swap provider.
+
 ## WooCommerce
 
 The WordPress plugin never changes an order total — the gateway invoiced
@@ -182,7 +270,8 @@ CSV export shows the same value.
 
 Everything is local to your installation's SQLite database:
 `rewards_accounts` (one row per store + username, with balance, reserved,
-lifetime earned and spent), `rewards_ledger` (every movement), and the
-`rewards_*` columns on `invoices`. Usernames are often phone numbers —
+lifetime earned, spent and withdrawn), `rewards_ledger` (every movement),
+`rewards_withdrawals` (every payout to a payer's own wallet, with its
+destination type and outcome), and the `rewards_*` columns on `invoices`. Usernames are often phone numbers —
 treat the Rewards view and its CSV export as customer data. See
 [PRIVACY.md](../PRIVACY.md) §7.

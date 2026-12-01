@@ -338,6 +338,18 @@ if (!$swapOnly && !$skipNonEssential) {
         $results['tasks']['fee_melt_reconcile'] = 'error: ' . $e->getMessage();
     }
 
+    // Rewards withdrawals left 'pending' (the payer's payout melt had an
+    // ambiguous outcome): settle the account against the mint's melt quote —
+    // PAID keeps the debit, UNPAID refunds (see RewardsWithdraw).
+    try {
+        require_once __DIR__ . '/includes/rewards_withdraw.php';
+        $rwReconcile = RewardsWithdraw::reconcilePending();
+        $results['tasks']['rewards_withdraw_reconcile'] =
+            ($rwReconcile['checked'] > 0) ? $rwReconcile : 'skipped';
+    } catch (\Throwable $e) {
+        $results['tasks']['rewards_withdraw_reconcile'] = 'error: ' . $e->getMessage();
+    }
+
     try {
         FreeTrial::expireIfNeeded();
         $feeResults = DevFee::settleAllStores();

@@ -20,6 +20,7 @@ require_once __DIR__ . '/clink/client.php';
 require_once __DIR__ . '/nwc/client.php';
 require_once __DIR__ . '/locks.php';
 require_once __DIR__ . '/store_safety.php';
+require_once __DIR__ . '/rewards_withdraw.php';
 require_once __DIR__ . '/../cashu-wallet-php/CashuWallet.php';
 
 use Cashu\Wallet;
@@ -295,10 +296,12 @@ class LightningAddress {
         // fallback chain), so we no longer filter on a single column here —
         // stores with an empty chain are skipped per-iteration below.
         $stores = Database::fetchAll(
-            "SELECT id, name, mint_url, mint_unit, auto_melt_threshold,
+            "SELECT id, name, mint_url, mint_unit, seed_phrase, auto_melt_threshold,
                     auto_melt_use_swap, onchain_address_mode, onchain_xpub,
                     swaps_enabled,
-                    price_provider_primary, price_provider_secondary
+                    price_provider_primary, price_provider_secondary,
+                    rewards_enabled, rewards_percent, rewards_currency,
+                    rewards_withdraw_enabled, rewards_reserve_sats
              FROM stores
              WHERE auto_melt_enabled = 1
                AND mint_url IS NOT NULL
@@ -370,6 +373,27 @@ class LightningAddress {
                 $balance = Invoice::getBalance($store['id']);
                 $mintUnit = strtolower($store['mint_unit'] ?? 'sat');
                 $isFiatMint = !in_array($mintUnit, ['sat', 'sats', 'msat']);
+
+                // Rewards reserve (RewardsWithdraw): the store keeps this much
+                // in the mint for payer withdrawals, so the sweep only drains
+                // what sits above it. A fiat mint whose rate is unavailable
+                // cannot value the reserve — skip the store this tick rather
+                // than sweep money the merchant meant to keep.
+                try {
+                    $reserveUnits = RewardsWithdraw::reserveMintUnits($store);
+                } catch (\Throwable $reserveErr) {
+                    $results[] = [
+                        'store_id' => $store['id'],
+                        'store_name' => $store['name'],
+                        'success' => false,
+                        'skipped' => 'reserve_rate',
+                        'error' => $reserveErr->getMessage(),
+                    ];
+                    continue;
+                }
+                if ($reserveUnits > 0) {
+                    $balance = max(0, $balance - $reserveUnits);
+                }
 
                 // No balance threshold: LNURL/noffer is the always-on primary
                 // drain, so we attempt a cashout whenever there is any spendable

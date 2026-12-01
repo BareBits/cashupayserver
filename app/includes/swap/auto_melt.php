@@ -36,6 +36,7 @@ require_once __DIR__ . '/../database.php';
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../invoice.php';
 require_once __DIR__ . '/../lightning_address.php';
+require_once __DIR__ . '/../rewards_withdraw.php';
 require_once __DIR__ . '/../rates.php';
 require_once __DIR__ . '/../mint_reliability.php';
 require_once __DIR__ . '/../notification_sender.php';
@@ -263,8 +264,17 @@ final class SwapAutoMelt {
         $mintUnit = strtolower($store['mint_unit'] ?? 'sat');
         $isFiatMint = !in_array($mintUnit, ['sat', 'sats', 'msat'], true);
 
-        // 1. Balance pre-flight (offline read, no mint contact).
+        // 1. Balance pre-flight (offline read, no mint contact). The rewards
+        // reserve (RewardsWithdraw) stays in the mint, like on the LN rail.
         $balanceMintUnit = Invoice::getBalance($storeId);
+        try {
+            $reserveUnits = RewardsWithdraw::reserveMintUnits(Config::getStore($storeId) ?? $store);
+        } catch (\Throwable $e) {
+            return null; // fiat reserve cannot be valued this tick: leave the mint alone
+        }
+        if ($reserveUnits > 0) {
+            $balanceMintUnit = max(0, $balanceMintUnit - $reserveUnits);
+        }
         $balanceSats = $isFiatMint
             ? ExchangeRates::convertMintUnitToSats(
                 $balanceMintUnit,

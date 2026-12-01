@@ -34,6 +34,7 @@ require_once __DIR__ . '/ecx/ecx.php';
 require_once __DIR__ . '/admin_log.php';
 require_once __DIR__ . '/invoice_attempts.php';
 require_once __DIR__ . '/rewards_flow.php';
+require_once __DIR__ . '/rewards_withdraw.php';
 require_once __DIR__ . '/store_safety.php';
 require_once __DIR__ . '/transfer.php';
 
@@ -559,6 +560,18 @@ class Invoice {
             : CashuLimit::ALLOW;
         if ($cashuDecision === CashuLimit::DEFER) {
             $lnSteps = CashuLimit::deferMintStep($lnSteps);
+        }
+        // Rewards reserve fill (see RewardsWithdraw): while the mint sits
+        // below the store's reserve by at least this invoice, the mint is
+        // tried FIRST so the payment lands in the mint — the same no-overshoot
+        // gate as the fee redirect. Only when the mint may serve this size
+        // at all (ALLOW: a BLOCK or DEFER decision stands) and when no fee
+        // owns the rail. A failed mint quote falls through to the normal walk.
+        if ($cashuConfigured && $feeLightning === null && $cashuDecision === CashuLimit::ALLOW
+                && RewardsWithdraw::shouldFill($store, $lnurlTargetSats)) {
+            $lnSteps = RewardsWithdraw::frontMintStep($lnSteps);
+            InvoiceAttempts::record($invoiceId, $storeId, InvoiceAttempts::CONTEXT_CHECKOUT, 'mint',
+                null, InvoiceAttempts::OK, null, RewardsWithdraw::fillDetail($store, $lnurlTargetSats));
         }
         $cashuSizeBlocked = false;
         $mintStepIndex = null;
@@ -3665,6 +3678,15 @@ class Invoice {
         $refreshSteps = self::lightningWalkSteps($lnOrder, $destinations, $lnOrderCsv !== null);
         if ($cashuDecision === CashuLimit::DEFER) {
             $refreshSteps = CashuLimit::deferMintStep($refreshSteps);
+        }
+        // Same rewards-reserve fill as at creation (see RewardsWithdraw): a
+        // long-lived invoice re-sourced while the mint is short by at least
+        // its amount goes to the mint first.
+        if (Config::isStoreConfigured($storeId) && $cashuDecision === CashuLimit::ALLOW && !$strictMintBlocked
+                && empty($invoice['fee_redirect_rails']) && RewardsWithdraw::shouldFill($store, $directSats)) {
+            $refreshSteps = RewardsWithdraw::frontMintStep($refreshSteps);
+            InvoiceAttempts::record($invoiceId, $storeId, $context, 'mint', null,
+                InvoiceAttempts::OK, null, RewardsWithdraw::fillDetail($store, $directSats));
         }
         $cashuSizeBlocked = false;
         $mintTried = false;
