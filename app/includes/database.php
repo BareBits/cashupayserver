@@ -279,7 +279,7 @@ class Database {
                 // on existing installs that haven't yet picked it up. All migrations
                 // are idempotent, so a fire is safe.
                 $hasLatestMigration = $hasConfig
-                    && self::columnExists($pdo, 'stores', 'rewards_reserve_sats');
+                    && self::columnExists($pdo, 'invoices', 'rewards_device_hash');
                 // The auto-withdraw → auto-cashout rename is a data-only migration
                 // (config key + notification event labels) with no schema artifact
                 // to mark it done, so probe for the legacy config key directly. The
@@ -2631,6 +2631,33 @@ HTACCESS;
         }
         if (!self::columnExists($pdo, 'stores', 'rewards_reserve_sats')) {
             $pdo->exec("ALTER TABLE stores ADD COLUMN rewards_reserve_sats INTEGER NOT NULL DEFAULT 0");
+        }
+
+        // ---- Rewards withdrawal device binding (see includes/rewards_device.php) ----
+        // A payer may only withdraw from a device (long-lived cookie, stored
+        // as sha256 of its secret) that has paid an invoice under the rewards
+        // username: rewards_account_devices lists the devices enrolled for
+        // each account (any number per account), invoices.rewards_device_hash
+        // is the device that applied rewards to a still-open invoice (it is
+        // enrolled once the invoice is paid and it looks at the paid screen).
+        // invoices.rewards_device_hash is the getInstance() migration marker
+        // for this set — a plain column on purpose (no index / FK) so the
+        // marker tests can DROP COLUMN it.
+        if (!self::tableExists($pdo, 'rewards_account_devices')) {
+            $pdo->exec("
+                CREATE TABLE rewards_account_devices (
+                    id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL,
+                    device_hash TEXT NOT NULL,              -- sha256 of the cookie secret
+                    created_at INTEGER NOT NULL,
+                    last_used_at INTEGER NOT NULL,
+                    FOREIGN KEY (account_id) REFERENCES rewards_accounts(id) ON DELETE CASCADE
+                );
+            ");
+            $pdo->exec("CREATE UNIQUE INDEX idx_rewards_account_devices_pair ON rewards_account_devices(account_id, device_hash);");
+        }
+        if (!self::columnExists($pdo, 'invoices', 'rewards_device_hash')) {
+            $pdo->exec("ALTER TABLE invoices ADD COLUMN rewards_device_hash TEXT DEFAULT NULL");
         }
     }
 

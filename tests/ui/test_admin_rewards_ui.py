@@ -141,16 +141,18 @@ def test_rewards_view_lists_accounts_search_and_store_filter(shared_configured: 
     assert cells[2] == "2,000 sats", cells  # earned (sats)
     assert cells[3] == "500 sats", cells    # spent
     assert cells[4] == "0 sats", cells       # withdrawn (none yet)
-    assert cells[5].strip() not in ("", "—"), cells  # last activity rendered
+    assert cells[5] == "0", cells            # devices that may self-withdraw (RewardsDevice)
+    assert cells[6].strip() not in ("", "—"), cells  # last activity rendered
+    assert cells[7].strip() == "", cells      # no Pay out: customer withdrawals are off
     # textContent: the header cells are CSS-uppercased.
     headers = page.evaluate("() => [...document.querySelectorAll('#rewards-table thead th')].map(th => th.textContent.trim())")
-    assert headers == ["Username", "Balance", "Earned", "Spent", "Withdrawn", "Last activity"], headers
+    assert headers == ["Username", "Balance", "Earned", "Spent", "Withdrawn", "Devices", "Last activity", ""], headers
     # The figure headers sit over the figures (both right-aligned) and the
-    # three figure columns size to their content rather than spreading out.
+    # figure columns size to their content rather than spreading out.
     aligns = page.evaluate(
         "() => [...document.querySelectorAll('#rewards-table thead th')].map(th => getComputedStyle(th).textAlign)"
     )
-    assert aligns == ["left", "right", "right", "right", "right", "left"], aligns
+    assert aligns == ["left", "right", "right", "right", "right", "right", "left", "right"], aligns
     widths = page.evaluate(
         "() => [...document.querySelector('#rewards-table thead tr').children].map(th => th.getBoundingClientRect().width)"
     )

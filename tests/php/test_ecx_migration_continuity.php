@@ -93,6 +93,8 @@ $pdo = Database::getInstance();
 // The release before ECX predates the Cashu maximum and tip jars too: drop
 // those newer marker sets first, or getInstance() sees the current marker
 // and never re-runs.
+$pdo->exec("ALTER TABLE invoices DROP COLUMN rewards_device_hash");
+$pdo->exec("DROP TABLE rewards_account_devices");
 $pdo->exec("ALTER TABLE stores DROP COLUMN rewards_reserve_sats");
 $pdo->exec("DROP TABLE rewards_withdrawals");
 $pdo->exec("ALTER TABLE stores DROP COLUMN trusted_mints_enabled");
@@ -121,7 +123,8 @@ foreach ($ECX_INVOICE_COLS as $c) {
 foreach ($ECX_STORE_COLS as $c) {
     $pdo->exec("ALTER TABLE stores DROP COLUMN {$c}");
 }
-assert_false(has_col('stores', 'rewards_reserve_sats'), 'pre-ECX: current marker column gone');
+assert_false(has_col('invoices', 'rewards_device_hash'), 'pre-ECX: current marker column gone');
+assert_false(has_col('stores', 'rewards_reserve_sats'), 'pre-ECX: rewards-withdrawals marker column gone');
 assert_false(has_col('stores', 'trusted_mints_enabled'), 'pre-ECX: trusted-mints marker column gone');
 assert_false(has_table('user_store_access'), 'pre-ECX: store grants table gone');
 assert_false(has_col('stores', 'rewards_percent'), 'pre-ECX: rewards marker column gone');
@@ -136,6 +139,8 @@ assert_eq(2, (int)Database::fetchOne("SELECT COUNT(*) AS n FROM invoices")['n'])
 // ---- first connection after the deploy: self-heal -------------------------------------------
 reset_db_singleton();
 Database::getInstance();
+assert_true(has_col('invoices', 'rewards_device_hash'), 'rewards-device marker re-added');
+assert_true(has_table('rewards_account_devices'), 'rewards devices table re-added');
 assert_true(has_col('stores', 'rewards_reserve_sats'), 'rewards-withdrawals marker re-added');
 assert_true(has_table('rewards_withdrawals'), 'rewards withdrawals table re-added');
 assert_true(has_col('stores', 'trusted_mints_enabled'), 'trusted-mints marker re-added');

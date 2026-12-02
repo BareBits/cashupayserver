@@ -11,9 +11,17 @@
  * Cashu mint pays it. Operator decisions (2026-12-01):
  *
  *   - No PIN or password: the username stays the only key (usability over
- *     security, like the rest of rewards). Anyone who knows a username and
- *     pays any small invoice at the store can claim the earn to that name
- *     and withdraw the balance — documented in docs/rewards.md, by design.
+ *     security, like the rest of rewards). Withdrawing is additionally tied
+ *     to the DEVICE (2026-12-02, includes/rewards_device.php): the paid
+ *     screen only offers it on a device that has paid an invoice under that
+ *     rewards username before (claimed its earn there, or applied the
+ *     balance and then paid); any number of devices per account. A device
+ *     that does not qualify sees a line pointing at the store, and the
+ *     operator pays the balance out from the admin panel (adminPayout —
+ *     ignores the minimum, needs the customer-withdrawals switch on). This
+ *     still lets anyone who pays a small invoice and claims its earn to a
+ *     guessed username enroll their own device — documented in
+ *     docs/rewards.md, by the operator's decision.
  *   - The payer chooses any amount up to their balance (whole sats on a sat
  *     store, two decimals on a fiat one); a pasted BOLT11 must carry an
  *     amount (that amount is taken) at or below the balance.
@@ -59,6 +67,7 @@ require_once __DIR__ . '/database.php';
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/rates.php';
 require_once __DIR__ . '/rewards.php';
+require_once __DIR__ . '/rewards_device.php';
 require_once __DIR__ . '/locks.php';
 require_once __DIR__ . '/admin_log.php';
 require_once __DIR__ . '/safe_http.php';
@@ -94,6 +103,13 @@ class RewardsWithdraw {
     public const ERR_WALLET = 'Your wallet did not provide an invoice for that amount; check the destination and try again';
     public const ERR_PAYOUT_FAILED = 'The payment could not be sent; your rewards balance is unchanged';
     public const ERR_PENDING = 'The payment is taking longer than usual. If it does not go through, your rewards balance is restored automatically';
+    /** The device has not paid under this username (RewardsDevice); also the paid-screen line. */
+    public const ERR_DEVICE = 'Withdrawals are only available on a device that has paid with this rewards username before. The store can pay out your rewards on request';
+
+    // Operator-facing refusals of the admin payout (adminPayout).
+    public const ERR_ADMIN_NO_ACCOUNT = 'Rewards account not found';
+    public const ERR_ADMIN_OFF = 'Customer withdrawals are switched off for this store';
+    public const ERR_ADMIN_OVER_BALANCE = 'That is more than the account\'s balance';
 
     // ---------------- Settings / reserve ----------------
 
@@ -207,11 +223,17 @@ class RewardsWithdraw {
      * it). `available` says whether the button shows: the offered maximum
      * (balance capped by what the mint can pay) reaches the minimum.
      *
-     * @return ?array{available:bool, username:string, currency:string, satCurrency:bool,
+     * $deviceHash is the payer's device (RewardsDevice::currentHash()). A
+     * device that has not paid under this account (RewardsDevice::authorise)
+     * gets `deviceBlocked` with every figure zeroed — the balance is not
+     * shown to a device that may not take it — and the page shows the
+     * ERR_DEVICE line instead of the button.
+     *
+     * @return ?array{available:bool, deviceBlocked:bool, username:string, currency:string, satCurrency:bool,
      *                balanceMicro:int, balanceDisplay:string, maxMicro:int, maxAmount:string,
      *                maxDisplay:string, maxSats:int, minMicro:int, minDisplay:?string, reason:?string}
      */
-    public static function availability(array $invoice, ?array $store = null): ?array {
+    public static function availability(array $invoice, ?array $store = null, ?string $deviceHash = null): ?array {
         $store = $store ?? Config::getStore((string)($invoice['store_id'] ?? '')) ?? [];
         if (!self::isEnabled($store) || ($invoice['status'] ?? '') !== 'Settled') {
             return null;
@@ -223,11 +245,46 @@ class RewardsWithdraw {
         if (!$acct || (string)$acct['store_id'] !== (string)$store['id']) {
             return null;
         }
+        if (!RewardsDevice::authorise($invoice, $deviceHash)) {
+            $cur = Rewards::normalizeCurrency((string)($store['rewards_currency'] ?? 'sat'));
+            $w = Rewards::withdrawSettingsFromRow($store);
+            return [
+                'available' => false,
+                'deviceBlocked' => true,
+                'username' => (string)$acct['username'],
+                'currency' => $cur,
+                'satCurrency' => $cur === 'sat',
+                'balanceMicro' => 0,
+                'balanceDisplay' => Rewards::formatMicro(0, $cur),
+                'maxMicro' => 0,
+                'maxAmount' => Rewards::fromMicro(0, $cur),
+                'maxDisplay' => Rewards::formatMicro(0, $cur),
+                'maxSats' => 0,
+                'minMicro' => $w['minMicro'],
+                'minDisplay' => $w['minMicro'] > 0 ? Rewards::formatMicro($w['minMicro'], $cur) : null,
+                'reason' => 'device not enrolled',
+            ];
+        }
+        return self::accountOffer($acct, $store, true);
+    }
+
+    /**
+     * The offer for an account regardless of invoice or device: balance, the
+     * most the mint can pay out right now, and (when $applyMinimum) whether
+     * that reaches the store's minimum. The admin payout uses it with the
+     * minimum ignored.
+     *
+     * @return array{available:bool, deviceBlocked:bool, username:string, currency:string, satCurrency:bool,
+     *               balanceMicro:int, balanceDisplay:string, maxMicro:int, maxAmount:string,
+     *               maxDisplay:string, maxSats:int, minMicro:int, minDisplay:?string, reason:?string}
+     */
+    public static function accountOffer(array $acct, array $store, bool $applyMinimum = true): array {
         $cur = Rewards::normalizeCurrency((string)($store['rewards_currency'] ?? 'sat'));
         $w = Rewards::withdrawSettingsFromRow($store);
         $balanceMicro = max(0, (int)$acct['balance_micro']);
         $out = [
             'available' => false,
+            'deviceBlocked' => false,
             'username' => (string)$acct['username'],
             'currency' => $cur,
             'satCurrency' => $cur === 'sat',
@@ -272,7 +329,7 @@ class RewardsWithdraw {
             $out['reason'] = 'mint cannot cover a payout';
             return $out;
         }
-        if ($w['minMicro'] > 0 && $maxMicro < $w['minMicro']) {
+        if ($applyMinimum && $w['minMicro'] > 0 && $maxMicro < $w['minMicro']) {
             $out['reason'] = $balanceMicro < $w['minMicro'] ? 'balance below minimum' : 'mint cannot cover the minimum';
             return $out;
         }
@@ -405,70 +462,136 @@ class RewardsWithdraw {
     // ---------------- The withdrawal ----------------
 
     /**
-     * Pay a withdrawal from the paid invoice $invoiceId's rewards account.
+     * Pay a withdrawal from the paid invoice $invoiceId's rewards account,
+     * requested by the device $deviceHash (RewardsDevice::currentHash()).
      *
      * @param string $destinationRaw  what the payer pasted
      * @param string $amountRaw       amount in the rewards currency (ignored
      *                                for a BOLT11, whose own amount is taken)
      * @return array{ok:bool, error:?string, pending?:bool, withdrawal?:array}
      */
-    public static function request(string $invoiceId, string $destinationRaw, string $amountRaw): array {
+    public static function request(string $invoiceId, string $destinationRaw, string $amountRaw, ?string $deviceHash = null): array {
         require_once __DIR__ . '/invoice.php';
-        require_once __DIR__ . '/lightning_address.php';
         $invoice = Invoice::getById($invoiceId);
         if (!$invoice) {
             return ['ok' => false, 'error' => self::ERR_UNAVAILABLE];
         }
         $store = Config::getStore((string)$invoice['store_id']) ?? [];
-        $avail = self::availability($invoice, $store);
-        if ($avail === null || !$avail['available']) {
+        $avail = self::availability($invoice, $store, $deviceHash);
+        if ($avail === null) {
             return ['ok' => false, 'error' => self::ERR_UNAVAILABLE];
         }
-        $cur = $avail['currency'];
-        $accountId = (string)$invoice['rewards_account_id'];
-        $storeId = (string)$store['id'];
-
+        if (!empty($avail['deviceBlocked'])) {
+            return ['ok' => false, 'error' => self::ERR_DEVICE];
+        }
+        if (!$avail['available']) {
+            return ['ok' => false, 'error' => self::ERR_UNAVAILABLE];
+        }
         $dest = self::classifyDestination($destinationRaw);
         if ($dest === null) {
             return ['ok' => false, 'error' => self::ERR_DESTINATION];
         }
+        $amt = self::resolveAmount($dest, $amountRaw, $avail['currency'], $store);
+        if (isset($amt['error'])) {
+            return ['ok' => false, 'error' => $amt['error']];
+        }
+        if ($avail['minMicro'] > 0 && $amt['micro'] < $avail['minMicro']) {
+            return ['ok' => false, 'error' => sprintf(self::ERR_BELOW_MIN, Rewards::formatMicro($avail['minMicro'], $avail['currency']))];
+        }
+        if ($amt['micro'] > $avail['balanceMicro']) {
+            return ['ok' => false, 'error' => self::ERR_OVER_BALANCE];
+        }
+        return self::executePayout($store, (string)$invoice['rewards_account_id'], $invoiceId, $avail['username'],
+            $dest, $amt['micro'], $amt['sats'], $avail['currency'], null);
+    }
 
-        // ---- amount: BOLT11 dictates, otherwise the payer's figure ----
+    /**
+     * The operator pays an account's balance out on the customer's behalf
+     * (admin panel, "Pay out"). Requires customer withdrawals to be switched
+     * on for the store (and so a mint); IGNORES the store's minimum
+     * withdrawal; everything else — destination shapes, balance, liquidity,
+     * fee absorption, bookkeeping, reconciliation — is the payer path.
+     *
+     * @param string $actor  the operator's username, for the admin log
+     * @return array{ok:bool, error:?string, pending?:bool, withdrawal?:array}
+     */
+    public static function adminPayout(string $accountId, string $destinationRaw, string $amountRaw, string $actor): array {
+        $acct = Rewards::getAccountById($accountId);
+        if (!$acct) {
+            return ['ok' => false, 'error' => self::ERR_ADMIN_NO_ACCOUNT];
+        }
+        $store = Config::getStore((string)$acct['store_id']) ?? [];
+        if (!self::isEnabled($store)) {
+            return ['ok' => false, 'error' => self::ERR_ADMIN_OFF];
+        }
+        $offer = self::accountOffer($acct, $store, false);
+        $dest = self::classifyDestination($destinationRaw);
+        if ($dest === null) {
+            return ['ok' => false, 'error' => self::ERR_DESTINATION];
+        }
+        $amt = self::resolveAmount($dest, $amountRaw, $offer['currency'], $store);
+        if (isset($amt['error'])) {
+            return ['ok' => false, 'error' => $amt['error']];
+        }
+        if ($amt['micro'] > $offer['balanceMicro']) {
+            return ['ok' => false, 'error' => self::ERR_ADMIN_OVER_BALANCE];
+        }
+        return self::executePayout($store, (string)$acct['id'], null, (string)$acct['username'],
+            $dest, $amt['micro'], $amt['sats'], $offer['currency'], $actor);
+    }
+
+    /**
+     * The amount of a payout in rewards micro-units and sats: a BOLT11
+     * dictates it, otherwise the typed figure (whole sats on a sat store,
+     * two decimals on a fiat one).
+     *
+     * @return array{micro:int, sats:int}|array{error:string}
+     */
+    private static function resolveAmount(array $dest, string $amountRaw, string $cur, array $store): array {
         if ($dest['type'] === self::DEST_BOLT11) {
             $sats = (int)$dest['amountSats'];
             if ($sats <= 0) {
-                return ['ok' => false, 'error' => self::ERR_AMOUNTLESS];
+                return ['error' => self::ERR_AMOUNTLESS];
             }
             $micro = Rewards::satsToMicro($sats, $cur, $store);
             if ($micro === null) {
-                return ['ok' => false, 'error' => self::ERR_NO_RATE];
+                return ['error' => self::ERR_NO_RATE];
             }
             // A whole-sat balance on a sat store is exact; on a fiat store
             // the floor leaves a fraction of a cent with the payer.
         } else {
             $txt = trim($amountRaw);
             if ($txt === '' || !preg_match($cur === 'sat' ? '/^\d+$/' : '/^\d+(\.\d{1,2})?$/', $txt)) {
-                return ['ok' => false, 'error' => self::ERR_AMOUNT];
+                return ['error' => self::ERR_AMOUNT];
             }
             try {
                 $micro = Rewards::toMicro($txt);
             } catch (InvalidArgumentException $e) {
-                return ['ok' => false, 'error' => self::ERR_AMOUNT];
+                return ['error' => self::ERR_AMOUNT];
             }
             $sats = Rewards::microToSats($micro, $cur, $store);
             if ($sats === null) {
-                return ['ok' => false, 'error' => self::ERR_NO_RATE];
+                return ['error' => self::ERR_NO_RATE];
             }
         }
         if ($micro <= 0 || $sats < 1) {
-            return ['ok' => false, 'error' => self::ERR_AMOUNT];
+            return ['error' => self::ERR_AMOUNT];
         }
-        if ($avail['minMicro'] > 0 && $micro < $avail['minMicro']) {
-            return ['ok' => false, 'error' => sprintf(self::ERR_BELOW_MIN, Rewards::formatMicro($avail['minMicro'], $cur))];
-        }
-        if ($micro > $avail['balanceMicro']) {
-            return ['ok' => false, 'error' => self::ERR_OVER_BALANCE];
-        }
+        return ['micro' => $micro, 'sats' => $sats];
+    }
+
+    /**
+     * Debit, then pay — shared by the payer path and the operator's payout.
+     * $invoiceId is the paid invoice a payer requested from (null for an
+     * admin payout); $actor the operator (null for the payer).
+     */
+    private static function executePayout(
+        array $store, string $accountId, ?string $invoiceId, string $username,
+        array $dest, int $micro, int $sats, string $cur, ?string $actor
+    ): array {
+        require_once __DIR__ . '/invoice.php';
+        require_once __DIR__ . '/lightning_address.php';
+        $storeId = (string)$store['id'];
         $liquidity = self::mintBalanceSats($store);
         if ($liquidity === null) {
             return ['ok' => false, 'error' => self::ERR_NO_RATE];
@@ -476,6 +599,7 @@ class RewardsWithdraw {
         if ($sats + self::feeBufferSats($sats) > $liquidity) {
             return ['ok' => false, 'error' => self::ERR_LIQUIDITY];
         }
+        $who = $actor !== null ? ' by ' . $actor : '';
 
         // ---- serialise against every other payout from this store ----
         $fundsLock = cashupay_acquire_lock('funds_' . $storeId);
@@ -508,7 +632,7 @@ class RewardsWithdraw {
             ]);
             if (!Rewards::debitWithdrawal($accountId, $wid, $micro, $cur)) {
                 Database::delete('rewards_withdrawals', 'id = ?', [$wid]);
-                return ['ok' => false, 'error' => self::ERR_OVER_BALANCE];
+                return ['ok' => false, 'error' => $actor !== null ? self::ERR_ADMIN_OVER_BALANCE : self::ERR_OVER_BALANCE];
             }
 
             $quoteId = null;
@@ -529,7 +653,7 @@ class RewardsWithdraw {
                     }
                 );
             } catch (Throwable $e) {
-                return self::handlePayoutFailure($wid, $accountId, $micro, $cur, $stage, $quoteId, $e, $store, $invoiceId, $avail['username']);
+                return self::handlePayoutFailure($wid, $accountId, $micro, $cur, $stage, $quoteId, $e, $store, $invoiceId, $username, $who);
             }
 
             $feeSats = self::feeToSats((int)($result['fee'] ?? 0), $store);
@@ -546,9 +670,9 @@ class RewardsWithdraw {
             } catch (Throwable $e) {
                 error_log('[rewards-withdraw] melt log failed for ' . $wid . ': ' . $e->getMessage());
             }
-            AdminLog::log('rewards', 'withdraw', $storeId, $invoiceId, $avail['username'],
+            AdminLog::log('rewards', $actor !== null ? 'payout' : 'withdraw', $storeId, $invoiceId, $username,
                 'Rewards withdrawal of ' . Rewards::formatMicro($micro, $cur) . ' (' . $sats . ' sats, fee ' . $feeSats
-                . ' sats) paid to ' . self::typeLabel($dest['type']));
+                . ' sats) paid to ' . self::typeLabel($dest['type']) . $who);
             return [
                 'ok' => true,
                 'error' => null,
@@ -600,13 +724,14 @@ class RewardsWithdraw {
      */
     private static function handlePayoutFailure(
         string $wid, string $accountId, int $micro, string $cur, string $stage, ?string $quoteId,
-        Throwable $e, array $store, string $invoiceId, string $username
+        Throwable $e, array $store, ?string $invoiceId, string $username, string $who = ''
     ): array {
         $msg = \SafeHttp::logExcerpt($e->getMessage(), 300);
         $definitive = $quoteId === null
             || ($e instanceof \Cashu\CashuProtocolException && $e->isDefinitive())
             || str_contains($e->getMessage(), 'Lightning payment failed');
         $storeId = (string)$store['id'];
+        $action = $who !== '' ? 'payout' : 'withdraw';
         if ($definitive) {
             try {
                 Rewards::refundWithdrawal($accountId, $wid, $micro, $cur);
@@ -616,14 +741,14 @@ class RewardsWithdraw {
             Database::update('rewards_withdrawals', [
                 'status' => self::STATUS_FAILED, 'error' => $msg, 'updated_at' => time(),
             ], 'id = ?', [$wid]);
-            AdminLog::log('rewards', 'withdraw', $storeId, $invoiceId, $username,
-                'Rewards withdrawal of ' . Rewards::formatMicro($micro, $cur) . ' failed (' . $stage . '): ' . $msg
+            AdminLog::log('rewards', $action, $storeId, $invoiceId, $username,
+                'Rewards withdrawal of ' . Rewards::formatMicro($micro, $cur) . $who . ' failed (' . $stage . '): ' . $msg
                 . ' — balance refunded');
             return ['ok' => false, 'error' => $stage === 'wallet' ? self::ERR_WALLET : self::ERR_PAYOUT_FAILED];
         }
         Database::update('rewards_withdrawals', ['error' => $msg, 'updated_at' => time()], 'id = ?', [$wid]);
-        AdminLog::log('rewards', 'withdraw', $storeId, $invoiceId, $username,
-            'Rewards withdrawal of ' . Rewards::formatMicro($micro, $cur) . ' is pending at the mint (' . $msg
+        AdminLog::log('rewards', $action, $storeId, $invoiceId, $username,
+            'Rewards withdrawal of ' . Rewards::formatMicro($micro, $cur) . $who . ' is pending at the mint (' . $msg
             . '); the cron settles it against melt quote ' . $quoteId);
         return ['ok' => false, 'pending' => true, 'error' => self::ERR_PENDING];
     }

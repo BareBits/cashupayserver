@@ -363,6 +363,9 @@ class RewardsFlow {
                 'rewards_discount_amount' => null,
                 'rewards_applied_micro' => null,
                 'rewards_spend_state' => null,
+                // The device that applied is no longer owed a withdrawal
+                // enrollment through this invoice (RewardsDevice).
+                'rewards_device_hash' => null,
             ], "id = ? AND status = 'New'", [$invoiceId]);
             if ($n !== 1) {
                 Database::rollback();

@@ -628,8 +628,10 @@ class Stats {
      * that must never leave the server, not even in an admin-gated download:
      * strike_api_key (the Strike account credential), nwc_uri (embeds the
      * wallet secret), noffer_ephemeral_sk (a Nostr secret key), and
-     * cashu_offline_token (a bearer ecash token). A new invoices column only
-     * reaches the CSV by being added here deliberately.
+     * cashu_offline_token (a bearer ecash token). rewards_device_hash (the
+     * payer's device cookie, hashed — see includes/rewards_device.php) is a
+     * tracking identifier that stays on the server too. A new invoices
+     * column only reaches the CSV by being added here deliberately.
      */
     public static function invoiceExportColumns(): array {
         return [

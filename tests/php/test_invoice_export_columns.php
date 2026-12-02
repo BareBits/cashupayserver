@@ -18,7 +18,9 @@ require __DIR__ . '/harness.php';
 fresh_db();
 require_once dirname(__DIR__, 2) . '/app/includes/stats.php';
 
-const SECRET_COLUMNS = ['strike_api_key', 'nwc_uri', 'noffer_ephemeral_sk', 'cashu_offline_token'];
+// rewards_device_hash is not a credential, but a device identifier (hashed
+// cookie, includes/rewards_device.php) that is withheld from exports all the same.
+const SECRET_COLUMNS = ['strike_api_key', 'nwc_uri', 'noffer_ephemeral_sk', 'cashu_offline_token', 'rewards_device_hash'];
 
 $store = 'store_export';
 make_store($store, 'https://m.example.com');

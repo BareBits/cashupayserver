@@ -21,10 +21,12 @@
  *      several withdrawals per account (no invoice key); refundWithdrawal is
  *      idempotent per withdrawal id; storeTotals / formatAccountForApi carry
  *      the withdrawn figure.
- *   6. Availability on a paid invoice: off → null; no account → null; the
- *      offered maximum is min(balance, mint balance − fee buffer); the
- *      minimum gates the button; a fiat rewards currency prices through the
- *      stub provider and a missing rate hides the offer.
+ *   6. Availability on a paid invoice: off → null; no account → null; a
+ *      device that never paid under the account → deviceBlocked with the
+ *      figures zeroed; the offered maximum is min(balance, mint balance −
+ *      fee buffer); the minimum gates the button; a fiat rewards currency
+ *      prices through the stub provider and a missing rate hides the offer;
+ *      accountOffer() with the minimum ignored (the operator's payout).
  *   7. Reserve fill decision: shortfall ≥ invoice → fill; smaller shortfall
  *      or withdrawals off → no fill; frontMintStep moves the mint first.
  *   8. Auto-cashout sweep: the reserve stays in the mint (the LNURL callback
@@ -225,6 +227,17 @@ assert_false(Rewards::debitWithdrawal($alice['id'], 'rww_x', 0, 'sat'), 'zero de
 // ---------- 6. availability ----------
 Rewards::setWithdrawSettings('s_sat', true, 0, 0);
 $inv = settled_invoice('inv_a', 's_sat', $alice['id'], '2000', 'sat');
+// Alice's device (RewardsDevice): enrolled for her account; without it (or
+// with a stranger's) the block says deviceBlocked and shows no figures.
+$dev = RewardsDevice::hashSecret(str_repeat('11', 32));
+RewardsDevice::enroll($alice['id'], $dev);
+$blocked = RewardsWithdraw::availability($inv, null, null);
+assert_not_null($blocked, 'no device: block present');
+assert_eq([false, true, 'device not enrolled', 'Alice', 0, '0 sats', '0', 0],
+    [$blocked['available'], $blocked['deviceBlocked'], $blocked['reason'], $blocked['username'], $blocked['balanceMicro'], $blocked['balanceDisplay'], $blocked['maxAmount'], $blocked['maxSats']],
+    'no device → blocked, balance withheld');
+$blocked = RewardsWithdraw::availability($inv, null, RewardsDevice::hashSecret(str_repeat('22', 32)));
+assert_eq([false, true], [$blocked['available'], $blocked['deviceBlocked']], 'unknown device → blocked');
 assert_null(RewardsWithdraw::availability(settled_invoice('inv_noacct', 's_sat', null, '2000', 'sat')), 'no account tied → nothing to show');
 assert_null(RewardsWithdraw::availability(settled_invoice('inv_tip', 's_sat', $alice['id'], '2000', 'sat', ['tip_jar_id' => 'jar_x'])), 'tip jar → nothing');
 $pending = settled_invoice('inv_new', 's_sat', $alice['id'], '2000', 'sat');
@@ -232,7 +245,7 @@ Database::update('invoices', ['status' => 'New', 'paid_at' => null], 'id = ?', [
 assert_null(RewardsWithdraw::availability(Database::fetchOne("SELECT * FROM invoices WHERE id = 'inv_new'")), 'not settled → nothing');
 
 // Empty mint: the block exists but nothing is available.
-$av = RewardsWithdraw::availability($inv);
+$av = RewardsWithdraw::availability($inv, null, $dev);
 assert_not_null($av, 'block present');
 assert_false($av['available'], 'empty mint → not available');
 assert_eq('mint cannot cover a payout', $av['reason'], 'reason names the mint');
@@ -240,28 +253,34 @@ assert_eq(['Alice', 'sat', true, '700 sats'], [$av['username'], $av['currency'],
 
 // Mint holds 500: the offer is capped by the mint (500 - 5 buffer = 495).
 seed_balance('https://mint-sat.invalid', 500);
-$av = RewardsWithdraw::availability($inv);
+$av = RewardsWithdraw::availability($inv, null, $dev);
 assert_true($av['available'], 'available once the mint can pay');
 assert_eq([495, 495 * Rewards::MICRO, '495', '495 sats'], [$av['maxSats'], $av['maxMicro'], $av['maxAmount'], $av['maxDisplay']], 'offer capped by the mint');
 // Mint holds 5,500: the whole balance (700) is on offer.
 seed_balance('https://mint-sat.invalid', 5000);
-$av = RewardsWithdraw::availability($inv);
+$av = RewardsWithdraw::availability($inv, null, $dev);
 assert_eq([700, 700 * Rewards::MICRO], [$av['maxSats'], $av['maxMicro']], 'whole balance when the mint can carry it');
 // Minimum above the offer hides the button; at the offer shows it.
 Rewards::setWithdrawSettings('s_sat', true, 701 * Rewards::MICRO, 0);
-$av = RewardsWithdraw::availability($inv);
+$av = RewardsWithdraw::availability($inv, null, $dev);
 assert_false($av['available'], 'minimum above the balance → hidden');
 assert_eq('balance below minimum', $av['reason'], 'reason');
 assert_eq('701 sats', $av['minDisplay'], 'minimum displayed');
 Rewards::setWithdrawSettings('s_sat', true, 700 * Rewards::MICRO, 0);
-assert_true(RewardsWithdraw::availability($inv)['available'], 'minimum at the balance → shown');
+assert_true(RewardsWithdraw::availability($inv, null, $dev)['available'], 'minimum at the balance → shown');
+// The operator's payout ignores the minimum: accountOffer(false) is available
+// under a 701-sat minimum the payer could not clear.
+Rewards::setWithdrawSettings('s_sat', true, 701 * Rewards::MICRO, 0);
+$offer = RewardsWithdraw::accountOffer(Rewards::getAccountById($alice['id']), store_row('s_sat'), false);
+assert_eq([true, false, 700, '701 sats'], [$offer['available'], $offer['deviceBlocked'], $offer['maxSats'], $offer['minDisplay']], 'accountOffer ignores the minimum when told to');
+assert_false(RewardsWithdraw::accountOffer(Rewards::getAccountById($alice['id']), store_row('s_sat'), true)['available'], 'and honours it otherwise');
 // Minimum the balance clears but the mint cannot: hidden with the mint reason.
 
 Database::query("DELETE FROM cashu_proofs");
 Rewards::setWithdrawSettings('s_sat', true, 0, 0);
 // Switch off → null.
 Rewards::setWithdrawSettings('s_sat', false, 0, 0);
-assert_null(RewardsWithdraw::availability($inv), 'switch off → nothing to show');
+assert_null(RewardsWithdraw::availability($inv, null, $dev), 'switch off → nothing to show');
 Rewards::setWithdrawSettings('s_sat', true, 0, 0);
 
 // Fiat rewards currency: $1.50 balance = 1,500 sats; mint holds 5,500 → whole balance.
@@ -271,16 +290,18 @@ $bob = Rewards::getOrCreateAccount('s_usd', 'Bob');
 Rewards::credit($bob['id'], 'seed_bob', 1500000, 'USD');
 seed_balance('https://mint-usd.invalid', 5500);
 $invB = settled_invoice('inv_b', 's_usd', $bob['id'], '10.00', 'USD');
-$av = RewardsWithdraw::availability($invB);
+$devB = RewardsDevice::hashSecret(str_repeat('33', 32));
+RewardsDevice::enroll($bob['id'], $devB);
+$av = RewardsWithdraw::availability($invB, null, $devB);
 assert_true($av['available'], 'fiat: available');
 assert_eq([1500, 1500000, '1.50', '1.50 USD', 'USD', false], [$av['maxSats'], $av['maxMicro'], $av['maxAmount'], $av['maxDisplay'], $av['currency'], $av['satCurrency']], 'fiat offer = whole balance');
 // Mint holds only 1,000 sats: offer 990 sats = $0.99.
 Database::query("DELETE FROM cashu_proofs");
 seed_balance('https://mint-usd.invalid', 1000);
-$av = RewardsWithdraw::availability($invB);
+$av = RewardsWithdraw::availability($invB, null, $devB);
 assert_eq([990, 990000, '0.99'], [$av['maxSats'], $av['maxMicro'], $av['maxAmount']], 'fiat offer capped by the mint, floored to the cent');
 rate_outage(true);
-$av = RewardsWithdraw::availability($invB);
+$av = RewardsWithdraw::availability($invB, null, $devB);
 assert_false($av['available'], 'no rate → hidden');
 assert_eq('no rate', $av['reason'], 'reason: no rate');
 rate_outage(false);
