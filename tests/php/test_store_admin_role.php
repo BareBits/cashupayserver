@@ -241,6 +241,8 @@ $pdo->exec("
     ALTER TABLE stores DROP COLUMN trusted_mints_enabled;
     DROP TABLE rewards_withdrawals;
     ALTER TABLE stores DROP COLUMN rewards_reserve_sats;
+    DROP TABLE rewards_account_devices;
+    ALTER TABLE invoices DROP COLUMN rewards_device_hash;
     COMMIT;
 ");
 $pdo->exec('PRAGMA foreign_keys = ON');
@@ -254,7 +256,8 @@ unset($pdo);
 reset_db_singleton();
 Database::getInstance(); // marker missing -> migrations re-run
 assert_true(has_col('stores', 'trusted_mints_enabled'), 'marker column re-added');
-assert_true(has_col('stores', 'rewards_reserve_sats'), 'current marker column re-added');
+assert_true(has_col('stores', 'rewards_reserve_sats'), 'rewards-withdrawals marker column re-added');
+assert_true(has_col('invoices', 'rewards_device_hash'), 'current marker column re-added');
 $roleSql = (string)Database::fetchOne("SELECT sql FROM sqlite_master WHERE name = 'users'")['sql'];
 assert_true(str_contains($roleSql, 'store_admin'), 'users CHECK widened');
 assert_true(has_col('users', 'email'), 'email column preserved by the rebuild');

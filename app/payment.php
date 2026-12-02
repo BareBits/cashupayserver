@@ -21,6 +21,7 @@ require_once __DIR__ . '/includes/wallet_tabs.php';
 require_once __DIR__ . '/includes/tip_jars.php';
 require_once __DIR__ . '/includes/rewards_flow.php';
 require_once __DIR__ . '/includes/rewards_withdraw.php';
+require_once __DIR__ . '/includes/rewards_device.php';
 
 // Check setup
 if (!Database::isInitialized() || !Config::isSetupComplete()) {
@@ -234,14 +235,17 @@ function cashupay_rewards_poll(array $invoice): array {
  * the admin-only reason / raw micro figures): whether the paid screen offers
  * "Withdraw my rewards", the account it would pay from, and the amount
  * bounds in the rewards currency. Null when there is nothing to offer.
+ * `deviceBlocked` (figures zeroed) means this browser has not paid under the
+ * account (RewardsDevice): the page shows the device line instead.
  */
 function cashupay_rewards_withdraw_block(array $invoice, ?array $store = null): ?array {
-    $a = RewardsWithdraw::availability($invoice, $store);
+    $a = RewardsWithdraw::availability($invoice, $store, RewardsDevice::currentHash());
     if ($a === null) {
         return null;
     }
     return [
         'available' => (bool)$a['available'],
+        'deviceBlocked' => (bool)$a['deviceBlocked'],
         'username' => (string)$a['username'],
         'currency' => (string)$a['currency'],
         'satCurrency' => (bool)$a['satCurrency'],
@@ -307,7 +311,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST'
         // balance.
         $destination = is_string($_POST['destination'] ?? null) ? trim($_POST['destination']) : '';
         $amount = is_string($_POST['amount'] ?? null) ? trim($_POST['amount']) : '';
-        $res = RewardsWithdraw::request($invoiceId, $destination, $amount);
+        // The device cookie decides whether THIS browser may withdraw at all
+        // (RewardsDevice: it must have paid under the account before).
+        $res = RewardsWithdraw::request($invoiceId, $destination, $amount, RewardsDevice::currentHash());
         $after = Invoice::getById($invoiceId);
         $withdrawAfter = $after ? cashupay_rewards_withdraw_block($after) : null;
         if (empty($res['ok'])) {
@@ -340,6 +346,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST'
             exit;
         }
         $applied = $res['applied'] ?? [];
+        // Remember which device applied (RewardsDevice): once this invoice is
+        // paid, that device may withdraw the account's balance. Issues the
+        // device cookie on a browser that has none yet — before any output.
+        RewardsDevice::stampInvoice($invoiceId, RewardsDevice::ensureCookie());
         echo json_encode([
             'ok' => true,
             'status' => (string)$res['status'],
@@ -372,8 +382,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST'
     }
     // The claim ties an account to the invoice, which is what the withdraw
     // offer keys on: hand the page the fresh block so the button can show
-    // without waiting for the next poll.
+    // without waiting for the next poll. The claiming device has just paid
+    // under this username: enroll it for withdrawals (RewardsDevice),
+    // issuing the device cookie first when the browser has none.
     $claimedInvoice = Invoice::getById($invoiceId);
+    if ($claimedInvoice && !empty($claimedInvoice['rewards_account_id'])) {
+        RewardsDevice::enroll((string)$claimedInvoice['rewards_account_id'], RewardsDevice::ensureCookie());
+    }
     echo json_encode([
         'ok' => true,
         'credited' => [
@@ -1657,6 +1672,11 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
         .rewards-withdraw > .btn {
             width: 100%;
         }
+        /* "Only on a device that has paid…" line, shown instead of the button. */
+        .rewards-withdraw .rewards-device-note {
+            margin: 0;
+            text-align: center;
+        }
         .rewards-withdraw form {
             margin: 0.75rem 0 0;
             padding: 1rem;
@@ -2453,6 +2473,9 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
                      amount in the rewards currency (a BOLT11 brings its own). -->
                 <div class="rewards-withdraw hidden" id="rewards-withdraw">
                     <button type="button" class="btn btn-secondary" id="rewards-withdraw-btn">Withdraw my rewards</button>
+                    <!-- This browser has not paid under the account (RewardsDevice):
+                         the fixed ERR_DEVICE line replaces the button. -->
+                    <p class="rewards-hint rewards-device-note hidden" id="rewards-withdraw-device-note"><?= htmlspecialchars(RewardsWithdraw::ERR_DEVICE) ?>.</p>
                     <form id="rewards-withdraw-form" class="hidden" novalidate>
                         <p class="rewards-claim-text" id="rewards-withdraw-text"></p>
                         <input type="text" class="form-input" id="rewards-withdraw-destination" name="destination"
@@ -3387,8 +3410,13 @@ if (PaymentPathDebug::enabled() && $pathDebugMayBeAdmin) {
             const w = rewardsState && rewardsState.withdraw;
             const btn = document.getElementById('rewards-withdraw-btn');
             const form = document.getElementById('rewards-withdraw-form');
+            const deviceNote = document.getElementById('rewards-withdraw-device-note');
             const available = !!(w && w.available) && currentStatus === 'Settled';
-            if (!available && !rewardsWithdrawDone) {
+            // This browser has not paid under the account: no button, just
+            // the line that says so and points at the store.
+            const deviceBlocked = !available && !!(w && w.deviceBlocked) && currentStatus === 'Settled';
+            deviceNote.classList.toggle('hidden', !deviceBlocked || rewardsWithdrawDone);
+            if (!available && !rewardsWithdrawDone && !deviceBlocked) {
                 block.classList.add('hidden');
                 return;
             }

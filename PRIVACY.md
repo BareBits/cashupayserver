@@ -351,7 +351,12 @@ LNURL-pay endpoint and callback (sending the amount and the comment
 That provider sees your server's IP address, the amount and the timing; it learns nothing
 about the sale or the invoice. Your mint then pays the resulting invoice and sees the payout
 destination like any other melt. Each withdrawal is recorded locally (`rewards_withdrawals`:
-account, amount, a shortened form of the destination, outcome).
+account, amount, a shortened form of the destination, outcome). To tie self-service
+withdrawals to the payer's own device, the paid page sets a first-party cookie
+(`cashupay_rewards_device`, a random secret, 400 days, HttpOnly) in the browser that claims an
+earn or applies a balance; the server stores only a hash of it next to the rewards account
+(`rewards_account_devices`). The cookie identifies a browser to your own server and nothing
+else; it is not sent to any third party and carries no personal data.
 
 ## 8. A note on DNS
 

@@ -25,8 +25,10 @@ Rewards are off by default and switched on per store.
   view.
 - **Admin → Rewards view** — an admin-only list of every rewards account
   (search by username; balance with its fiat/sats equivalent, lifetime
-  earned and spent, last activity) with a CSV export. It can show one store
-  or all stores. A store with rewards off can be switched on from here
+  earned, spent and withdrawn, how many devices can self-withdraw, last
+  activity) with a CSV export and, on stores with customer withdrawals on, a
+  **Pay out** button per account (see below). It can show one store or all
+  stores. A store with rewards off can be switched on from here
   (percentage + "Enable rewards"); changes afterwards go through the Store
   settings card. A balance line "+ X held for an open invoice" is money the
   customer applied to an invoice that is not paid yet: it becomes spent when
@@ -143,8 +145,10 @@ payment made by the store's mint wallet: a store without one is shown a
 prompt that opens the mint set-up instead of saving.
 
 **On the paid screen**, once the rewards account is known — rewards were
-applied to the invoice, or the payer has just claimed the earn — a
-**Withdraw my rewards** button appears. It opens a small form:
+applied to the invoice, or the payer has just claimed the earn — and the
+browser is one that has paid under that username before (see *Which
+devices can withdraw*), a **Withdraw my rewards** button appears. It opens
+a small form:
 
 - **Destination** — a Lightning address (`name@wallet.com`), a raw
   LNURL-pay string (`lnurl1…`), a CLINK noffer (`noffer1…`) or a BOLT11
@@ -175,11 +179,53 @@ mint accepted the melt but the response was lost — stays `pending` in
 quote: paid stays paid, unpaid is refunded. Lifetime withdrawn totals show
 in the Rewards view and its CSV.
 
+### Which devices can withdraw
+
+Self-service withdrawal is tied to the **device**. When a payer claims an
+earn, or applies a balance to an invoice that then gets paid, the browser
+they did it in receives a long-lived first-party cookie
+(`cashupay_rewards_device`, 400 days, HttpOnly, refreshed on use) and is
+recorded as a device that has paid under that username. The server keeps
+only a hash of the cookie's secret. From then on that browser sees the
+Withdraw button on any paid invoice tied to the account; an account can
+have any number of such devices (a phone and a laptop, say), each earning
+its place the same way.
+
+A browser that has not paid under the username — a payment link opened on
+another device, a new phone, a browser whose cookies were cleared, a
+customer who typed their username on the merchant's own checkout screen —
+sees no button. Instead the paid screen says: *"Withdrawals are only
+available on a device that has paid with this rewards username before. The
+store can pay out your rewards on request."* The balance is not shown to
+such a browser. There is no reset or re-enrollment step: the customer's
+next paid invoice on the new device (claim or apply) enrolls it, or you pay
+them out yourself.
+
+### Paying a customer out from the admin panel
+
+In **Admin → Rewards view**, every account on a store whose customer
+withdrawals are on has a **Pay out** button. It opens a dialog showing the
+balance, how many devices can self-withdraw, and the most the mint can pay
+right now; you paste the destination the customer gives you (Lightning
+address, LNURL, noffer or BOLT11) and an amount, pre-filled with that
+maximum. It uses the same payout engine and bookkeeping as the customer's
+own withdrawal — debit first, pay, refund on a definite failure, cron
+reconciliation for an ambiguous one — and the store pays the Lightning fee.
+Two differences: it **ignores the store's minimum withdrawal**, and it is
+refused while customer withdrawals are switched off for the store. Store
+admins can pay out accounts of the stores they hold. The admin event log
+records the payout with the operator's username; the `rewards_withdrawals`
+row has no invoice.
+
 **Security.** Withdrawals do not add a password: the username remains the
-only key, as everywhere else in rewards. Until now, someone who guessed a
-username could spend that balance *at your store*; with withdrawals on
-they can pay any small invoice, claim its earn to the guessed username and
-cash the whole balance out to their own wallet. Tell your customers to
+only key, as everywhere else in rewards. Someone who guessed a username can
+spend that balance *at your store*. The device rule above means the paid
+screen will not offer a withdrawal to a device that merely knows the name
+(a shared payment link, for example), and it never shows the balance to
+such a device. It does **not** stop a determined attacker: paying any small
+invoice and claiming its earn to the guessed username enrolls *their*
+device for that account, after which they can cash the balance out. This
+was a deliberate choice of usability over security. Tell your customers to
 pick hard-to-guess usernames, keep the percentage and balances modest, and
 consider a minimum withdrawal. The payment-page rate limit blunts guessing
 but does not remove this risk.
@@ -274,6 +320,9 @@ Everything is local to your installation's SQLite database:
 `rewards_accounts` (one row per store + username, with balance, reserved,
 lifetime earned, spent and withdrawn), `rewards_ledger` (every movement),
 `rewards_withdrawals` (every payout to a payer's own wallet, with its
-destination type and outcome), and the `rewards_*` columns on `invoices`. Usernames are often phone numbers —
+destination type and outcome; operator payouts carry no invoice),
+`rewards_account_devices` (which devices may self-withdraw from which
+account — a hash of each device cookie, never the cookie itself), and the
+`rewards_*` columns on `invoices`. Usernames are often phone numbers —
 treat the Rewards view and its CSV export as customer data. See
 [PRIVACY.md](../PRIVACY.md) §7.

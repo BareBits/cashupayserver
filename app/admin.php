@@ -1365,10 +1365,17 @@ if (isset($_GET['api'])) {
             }
             // A store admin's "all" is the stores they hold.
             $rwStoreId = cashupay_store_scope_arg($rwStoreId, '__all__');
-            $rwAccounts = array_map(
-                fn(array $r) => Rewards::formatAccountForApi($r, $rwStoreRows[$r['store_id']] ?? null),
-                Rewards::listAccounts($rwStoreId, $rwQuery, $limit, $offset)
-            );
+            require_once __DIR__ . '/includes/rewards_device.php';
+            require_once __DIR__ . '/includes/rewards_withdraw.php';
+            $rwRows = Rewards::listAccounts($rwStoreId, $rwQuery, $limit, $offset);
+            // Devices enrolled for self-withdrawal (RewardsDevice): a customer
+            // with none asks the operator for a payout.
+            $rwDevices = RewardsDevice::countsForAccounts(array_column($rwRows, 'id'));
+            $rwAccounts = array_map(function (array $r) use ($rwStoreRows, $rwDevices): array {
+                $a = Rewards::formatAccountForApi($r, $rwStoreRows[$r['store_id']] ?? null);
+                $a['devices'] = $rwDevices[(string)$r['id']] ?? 0;
+                return $a;
+            }, $rwRows);
             $rwStores = [];
             foreach ($rwStoreRows as $s) {
                 $rs = Rewards::settingsFromRow($s);
@@ -1376,6 +1383,9 @@ if (isset($_GET['api'])) {
                     'id' => $s['id'],
                     'name' => $s['name'],
                     'enabled' => Rewards::isEnabled($s),
+                    // Customer withdrawals live (switch on + mint): the view
+                    // offers the operator's Pay out on this store's accounts.
+                    'withdrawLive' => RewardsWithdraw::isEnabled($s),
                     'percent' => $rs['percent'],
                     'currency' => $rs['currency'],
                     // What a first enable from the view would pin as the
@@ -1389,6 +1399,41 @@ if (isset($_GET['api'])) {
                 'limit' => $limit,
                 'offset' => $offset,
                 'stores' => $rwStores,
+            ]);
+            break;
+
+        // The operator's "Pay out" dialog (RewardsWithdraw::adminPayout): one
+        // account's balance and the most the store's mint can pay right now,
+        // with the store's minimum withdrawal ignored.
+        case 'rewards_payout_offer':
+            Auth::requireStoreManager();
+            require_once __DIR__ . '/includes/rewards.php';
+            require_once __DIR__ . '/includes/rewards_withdraw.php';
+            require_once __DIR__ . '/includes/rewards_device.php';
+            $rpAcct = Rewards::getAccountById((string)($_GET['account_id'] ?? ''));
+            if (!$rpAcct) {
+                cashupay_status(404);
+                echo json_encode(['error' => RewardsWithdraw::ERR_ADMIN_NO_ACCOUNT]);
+                break;
+            }
+            Auth::requireStoreManage((string)$rpAcct['store_id']);
+            $rpStore = Config::getStore((string)$rpAcct['store_id']) ?? [];
+            $rpOffer = RewardsWithdraw::accountOffer($rpAcct, $rpStore, false);
+            echo json_encode([
+                'accountId' => (string)$rpAcct['id'],
+                'username' => (string)$rpAcct['username'],
+                'storeId' => (string)$rpAcct['store_id'],
+                'storeName' => (string)($rpStore['name'] ?? ''),
+                'withdrawLive' => RewardsWithdraw::isEnabled($rpStore),
+                'available' => (bool)$rpOffer['available'],
+                'reason' => $rpOffer['reason'],
+                'currency' => (string)$rpOffer['currency'],
+                'satCurrency' => (bool)$rpOffer['satCurrency'],
+                'balanceDisplay' => (string)$rpOffer['balanceDisplay'],
+                'maxAmount' => (string)$rpOffer['maxAmount'],
+                'maxDisplay' => (string)$rpOffer['maxDisplay'],
+                'minDisplay' => $rpOffer['minDisplay'],
+                'devices' => RewardsDevice::countForAccount((string)$rpAcct['id']),
             ]);
             break;
 
@@ -3222,6 +3267,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // remembers it (a valid typed value is still saved along). The
         // rewards currency is pinned by Rewards::setStoreSettings on first
         // enable and never changed here (see update_store for the switch).
+        // The operator pays a rewards account out to the customer's own
+        // Lightning wallet on request (RewardsWithdraw::adminPayout) — the
+        // path for a customer whose device cannot self-withdraw (RewardsDevice).
+        // Needs customer withdrawals switched on; ignores the minimum. Same
+        // JSON shape as the payer's request: 400 + phrase, 202 for a payout
+        // the mint may still complete.
+        case 'rewards_payout':
+            Auth::requireStoreManager();
+            require_once __DIR__ . '/includes/rewards.php';
+            require_once __DIR__ . '/includes/rewards_withdraw.php';
+            $rpAcct = Rewards::getAccountById((string)($_POST['account_id'] ?? ''));
+            if (!$rpAcct) {
+                cashupay_status(404);
+                echo json_encode(['error' => RewardsWithdraw::ERR_ADMIN_NO_ACCOUNT]);
+                break;
+            }
+            Auth::requireStoreManage((string)$rpAcct['store_id']);
+            $rpActor = (string)((Auth::currentUser() ?? [])['username'] ?? 'admin');
+            $rpRes = RewardsWithdraw::adminPayout(
+                (string)$rpAcct['id'],
+                is_string($_POST['destination'] ?? null) ? (string)$_POST['destination'] : '',
+                is_string($_POST['amount'] ?? null) ? (string)$_POST['amount'] : '',
+                $rpActor
+            );
+            if (empty($rpRes['ok'])) {
+                cashupay_status(!empty($rpRes['pending']) ? 202 : 400);
+                echo json_encode(['error' => (string)$rpRes['error'], 'pending' => !empty($rpRes['pending'])]);
+                break;
+            }
+            $rpAfter = Rewards::getAccountById((string)$rpAcct['id']) ?? $rpAcct;
+            $rpCur = Rewards::settingsFromRow(Config::getStore((string)$rpAcct['store_id']))['currency'];
+            echo json_encode([
+                'success' => true,
+                'paid' => [
+                    'display' => (string)$rpRes['withdrawal']['display'],
+                    'sats' => (int)$rpRes['withdrawal']['sats'],
+                    'destinationType' => (string)$rpRes['withdrawal']['destinationType'],
+                    'destination' => (string)$rpRes['withdrawal']['destination'],
+                ],
+                'balanceDisplay' => Rewards::formatMicro((int)$rpAfter['balance_micro'], (string)$rpCur),
+            ]);
+            break;
+
         case 'save_rewards_settings':
             Auth::requireStoreManage((string)($_POST['store_id'] ?? ''));
             require_once __DIR__ . '/includes/rewards.php';
@@ -7856,6 +7944,12 @@ header('Cache-Control: no-cache, must-revalidate');
         #rewards-table th.rw-when {
             padding-left: 1.5rem;
         }
+        #rewards-table th.rw-actions,
+        #rewards-table td.rw-actions {
+            width: 1%;
+            white-space: nowrap;
+            text-align: right;
+        }
         .inv-chip {
             display: inline-block;
             padding: 0.1rem 0.5rem;
@@ -8586,9 +8680,13 @@ header('Cache-Control: no-cache, must-revalidate');
                                     On the paid screen, a customer whose rewards account is known can
                                     paste a Lightning address, LNURL, CLINK noffer or Lightning invoice
                                     and have their balance paid out of this store&rsquo;s Cashu mint
-                                    (the store pays the Lightning fee). There is no password on
-                                    rewards accounts: anyone who knows a username can withdraw its
-                                    balance. The button only shows when the mint holds enough to pay.
+                                    (the store pays the Lightning fee). The button only shows on a
+                                    device that has paid an invoice under that rewards username
+                                    before, and only when the mint holds enough to pay. A customer on
+                                    another device asks you instead: the Rewards view&rsquo;s Pay out
+                                    sends their balance to a destination they give you. There is no
+                                    password on rewards accounts: anyone who pays a small invoice and
+                                    claims it to a username they know can then withdraw its balance.
                                     IMPORTANT: This feature will enable a Cashu mint, cashu mints hold on
                                     to your money and can go offline at any time, so we suggest only
                                     storing small amounts in reserve.
@@ -10856,6 +10954,32 @@ header('Cache-Control: no-cache, must-revalidate');
 
             <button class="btn btn-full" id="btn-confirm-withdraw">Withdraw</button>
             <button class="btn btn-secondary btn-full" style="margin-top: 0.5rem;" onclick="closeModal('modal-withdraw')">Cancel</button>
+        </div>
+    </div>
+
+    <!-- Rewards: the operator pays an account's balance out to the customer's
+         own Lightning wallet (RewardsWithdraw::adminPayout). Opened from the
+         Rewards view's Pay out button; the store's minimum withdrawal does not
+         apply here, the mint's liquidity does. -->
+    <div class="modal-overlay" id="modal-rewards-payout">
+        <div class="modal">
+            <div class="modal-handle"></div>
+            <div class="modal-title">Pay out rewards</div>
+            <p class="form-help" id="rewards-payout-summary" style="margin: 0 0 0.75rem 0;"></p>
+            <div class="form-group">
+                <label class="form-label" for="rewards-payout-destination">Customer&rsquo;s destination</label>
+                <input type="text" class="form-input" id="rewards-payout-destination"
+                       placeholder="Lightning address, LNURL, noffer or invoice" autocomplete="off" spellcheck="false">
+                <p class="form-help">A Lightning address, LNURL-pay string, CLINK noffer or BOLT11 invoice from the customer&rsquo;s own wallet.</p>
+            </div>
+            <div class="form-group">
+                <label class="form-label" for="rewards-payout-amount">Amount (<span id="rewards-payout-unit">sats</span>)</label>
+                <input type="text" class="form-input" id="rewards-payout-amount" inputmode="decimal" autocomplete="off">
+                <p class="form-help" id="rewards-payout-hint"></p>
+            </div>
+            <div class="hidden" id="rewards-payout-error" style="margin: 0 0 0.75rem 0; color: var(--error); font-size: 0.85rem;"></div>
+            <button class="btn btn-full" id="btn-rewards-payout-confirm">Pay out</button>
+            <button class="btn btn-secondary btn-full" style="margin-top: 0.5rem;" onclick="closeModal('modal-rewards-payout')">Cancel</button>
         </div>
     </div>
 
@@ -13735,6 +13859,13 @@ header('Cache-Control: no-cache, must-revalidate');
                 const reserved = a.reservedMicro > 0
                     ? `<div style="font-size:0.78rem; color:var(--text-secondary);">+ ${escapeHtml(fmt(a.reserved))} held for an open invoice</div>`
                     : '';
+                // Pay out (RewardsWithdraw::adminPayout): on stores whose
+                // customer withdrawals are live, for accounts with a balance.
+                const st = (rewardsState.stores || []).find(x => x.id === a.storeId);
+                const payout = st && st.withdrawLive && a.balanceMicro > 0
+                    ? `<button type="button" class="btn btn-secondary rewards-payout-btn" data-account-id="${escapeAttr(a.id)}"
+                               style="padding:0.3rem 0.7rem; font-size:0.8rem; width:auto;">Pay out</button>`
+                    : '';
                 return `
                     <tr class="rewards-row" data-account-id="${escapeAttr(a.id)}" data-username="${escapeAttr(a.username)}">
                         <td><span class="inv-mono">${escapeHtml(a.username)}</span></td>
@@ -13743,7 +13874,9 @@ header('Cache-Control: no-cache, must-revalidate');
                         <td class="inv-amount">${escapeHtml(fmt(a.earned))}</td>
                         <td class="inv-amount">${escapeHtml(fmt(a.spent))}</td>
                         <td class="inv-amount">${escapeHtml(fmt(a.withdrawn == null ? '0' : a.withdrawn))}</td>
+                        <td class="inv-amount rw-devices" title="Devices that have paid under this username and can withdraw on their own">${Number(a.devices || 0)}</td>
                         <td class="rw-when">${formatPaidTime(a.lastActivityAt)}</td>
+                        <td class="rw-actions">${payout}</td>
                     </tr>
                 `;
             }).join('');
@@ -13759,14 +13892,138 @@ header('Cache-Control: no-cache, must-revalidate');
                                 <th class="inv-amount">Earned</th>
                                 <th class="inv-amount">Spent</th>
                                 <th class="inv-amount">Withdrawn</th>
+                                <th class="inv-amount rw-devices">Devices</th>
                                 <th class="rw-when">Last activity</th>
+                                <th class="rw-actions"></th>
                             </tr>
                         </thead>
                         <tbody>${rows}</tbody>
                     </table>
                 </div>
             `;
+            if (!container.dataset.payoutWired) {
+                container.dataset.payoutWired = '1';
+                container.addEventListener('click', (e) => {
+                    const b = e.target.closest('.rewards-payout-btn');
+                    if (b) openRewardsPayout(b.dataset.accountId);
+                });
+            }
         }
+
+        // ---- Pay out (operator-issued rewards withdrawal) ----
+        // The dialog reads ?api=rewards_payout_offer for the account's balance
+        // and the mint-capped maximum (minimum ignored), pre-fills the maximum
+        // and posts action=rewards_payout. Refusals show inline; a payout the
+        // mint may still complete (202) is reported as pending.
+        const rewardsPayoutState = { accountId: null, offer: null, busy: false };
+        async function openRewardsPayout(accountId) {
+            if (!accountId) return;
+            rewardsPayoutState.accountId = accountId;
+            rewardsPayoutState.offer = null;
+            const summary = document.getElementById('rewards-payout-summary');
+            const err = document.getElementById('rewards-payout-error');
+            const dest = document.getElementById('rewards-payout-destination');
+            const amount = document.getElementById('rewards-payout-amount');
+            const confirm = document.getElementById('btn-rewards-payout-confirm');
+            summary.textContent = 'Loading…';
+            err.classList.add('hidden');
+            err.textContent = '';
+            dest.value = '';
+            amount.value = '';
+            amount.disabled = false;
+            confirm.disabled = true;
+            openModal('modal-rewards-payout');
+            try {
+                const r = await fetch(adminUrl + '?api=rewards_payout_offer&account_id=' + encodeURIComponent(accountId), { credentials: 'same-origin' });
+                const o = await r.json();
+                if (!r.ok) throw new Error(o.error || 'Could not load the account');
+                if (rewardsPayoutState.accountId !== accountId) return;
+                rewardsPayoutState.offer = o;
+                const unit = o.satCurrency ? 'sats' : o.currency;
+                document.getElementById('rewards-payout-unit').textContent = unit;
+                summary.textContent = `${o.username} (${o.storeName}) holds ${o.balanceDisplay} in rewards. `
+                    + (o.devices > 0 ? `${o.devices} device${o.devices === 1 ? ' has' : 's have'} paid under this username and can withdraw on their own.`
+                                      : 'No device has paid under this username yet, so the customer cannot withdraw on their own.');
+                if (!o.withdrawLive) {
+                    err.textContent = 'Customer withdrawals are switched off for this store. Enable them in the store\'s Rewards card first.';
+                    err.classList.remove('hidden');
+                    return;
+                }
+                if (!o.available) {
+                    err.textContent = o.reason === 'no balance' ? 'This account has no balance to pay out.'
+                        : o.reason === 'no rate' ? 'The exchange rate is unavailable right now; try again later.'
+                        : 'The store\'s mint cannot cover a payout right now (' + o.reason + ').';
+                    err.classList.remove('hidden');
+                    return;
+                }
+                amount.value = o.maxAmount || '';
+                amount.placeholder = `Amount in ${unit}`;
+                document.getElementById('rewards-payout-hint').textContent =
+                    `Up to ${o.maxDisplay} can be paid right now (the mint's balance less a fee buffer). The store pays the Lightning fee; the store's minimum withdrawal does not apply here. A pasted invoice brings its own amount.`;
+                confirm.disabled = false;
+            } catch (e) {
+                summary.textContent = '';
+                err.textContent = e.message || 'Could not load the account';
+                err.classList.remove('hidden');
+            }
+        }
+        function rewardsPayoutDestinationChanged() {
+            const dest = document.getElementById('rewards-payout-destination');
+            const amount = document.getElementById('rewards-payout-amount');
+            const v = dest.value.trim().replace(/^lightning:/i, '');
+            const isBolt11 = /^ln(bc|tb|tbs|bcrt)[0-9]/i.test(v) && v.length > 20;
+            amount.disabled = isBolt11;
+            if (isBolt11) amount.placeholder = 'Amount taken from the invoice';
+        }
+        async function confirmRewardsPayout() {
+            if (rewardsPayoutState.busy || !rewardsPayoutState.accountId) return;
+            const err = document.getElementById('rewards-payout-error');
+            const dest = document.getElementById('rewards-payout-destination');
+            const amount = document.getElementById('rewards-payout-amount');
+            const confirm = document.getElementById('btn-rewards-payout-confirm');
+            const destination = dest.value.trim();
+            if (!destination) {
+                err.textContent = 'Enter the customer\'s destination.';
+                err.classList.remove('hidden');
+                return;
+            }
+            rewardsPayoutState.busy = true;
+            confirm.disabled = true;
+            confirm.textContent = 'Paying…';
+            err.classList.add('hidden');
+            try {
+                const fd = new FormData();
+                fd.append('action', 'rewards_payout');
+                fd.append('account_id', rewardsPayoutState.accountId);
+                fd.append('destination', destination);
+                fd.append('amount', amount.disabled ? '' : amount.value.trim());
+                const r = await fetch(adminUrl, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': getCsrfToken() }, body: fd });
+                const d = await r.json().catch(() => ({}));
+                if (r.ok && d.success) {
+                    closeModal('modal-rewards-payout');
+                    showToast(`${d.paid.display} paid out to the customer's wallet`, 'success');
+                    loadRewardsAccounts();
+                    return;
+                }
+                if (r.status === 202 && d.pending) {
+                    closeModal('modal-rewards-payout');
+                    showToast(d.error || 'The payout is pending at the mint', '');
+                    loadRewardsAccounts();
+                    return;
+                }
+                err.textContent = d.error || 'The payout could not be sent';
+                err.classList.remove('hidden');
+            } catch (e) {
+                err.textContent = 'Network error — please try again.';
+                err.classList.remove('hidden');
+            } finally {
+                rewardsPayoutState.busy = false;
+                confirm.disabled = false;
+                confirm.textContent = 'Pay out';
+            }
+        }
+        document.getElementById('btn-rewards-payout-confirm').addEventListener('click', confirmRewardsPayout);
+        document.getElementById('rewards-payout-destination').addEventListener('input', rewardsPayoutDestinationChanged);
 
         // ===== Stats Dashboard =====
         const statsState = {
